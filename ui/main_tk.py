@@ -244,15 +244,21 @@ class TranscriptorGUI:
                                      insertbackground=COLORS['accent'])
         self.folder_entry.pack(side='left', fill='both', expand=True, ipady=6)
         
-        tk.Button(file_frame, text="  📁  ", command=self.browse_folder,
-                 font=('Segoe UI', 9, 'bold'), bg=COLORS['accent_light'], fg='white',
-                 relief='flat', bd=0, cursor='hand2', padx=12, pady=6,
-                 activebackground=COLORS['accent']).pack(side='left', padx=(8, 0))
-        
+
+        tk.Button(file_frame, text="📁 Archivo", command=self.browse_file,
+             font=('Segoe UI', 9, 'bold'), bg=COLORS['accent_light'], fg='white',
+             relief='flat', bd=0, cursor='hand2', padx=10, pady=6,
+             activebackground=COLORS['accent']).pack(side='left', padx=(8, 0))
+
+        tk.Button(file_frame, text="📂 Carpeta", command=self.browse_dir,
+             font=('Segoe UI', 9, 'bold'), bg=COLORS['accent_light'], fg='white',
+             relief='flat', bd=0, cursor='hand2', padx=10, pady=6,
+             activebackground=COLORS['accent']).pack(side='left', padx=(8, 0))
+
         tk.Button(file_frame, text="  ➕  Agregar a cola  ", command=self.add_to_queue,
-                 font=('Segoe UI', 9, 'bold'), bg=COLORS['accent'], fg='white',
-                 relief='flat', bd=0, cursor='hand2', padx=12, pady=6,
-                 activebackground=COLORS['accent_light']).pack(side='left', padx=(8, 0))
+             font=('Segoe UI', 9, 'bold'), bg=COLORS['accent'], fg='white',
+             relief='flat', bd=0, cursor='hand2', padx=12, pady=6,
+             activebackground=COLORS['accent_light']).pack(side='left', padx=(8, 0))
         
         # Contador de cola y botón limpiar
         queue_frame = tk.Frame(input_inner, bg=COLORS['bg_card'])
@@ -354,38 +360,37 @@ class TranscriptorGUI:
                                                  insertbackground=COLORS['accent'], state='disabled')
         self.log_text.pack(fill='both', expand=True)
 
-    def browse_folder(self):
-        """Abre diálogo para seleccionar archivos o carpetas."""
-        # Primero intenta abrir como selección de archivo
+    def browse_file(self):
+        """Abre diálogo para seleccionar un archivo de audio/video."""
         file_path = filedialog.askopenfilename(
-            title="Selecciona archivo(s) de audio/video o una carpeta",
+            title="Selecciona archivo de audio/video",
             filetypes=[
                 ("Archivos de audio/video", " ".join(f"*{ext}" for ext in self.AUDIO_EXTENSIONS)),
                 ("Todos", "*.*")
             ]
         )
-        
         if file_path:
             self.folder_entry.delete(0, tk.END)
             self.folder_entry.insert(0, file_path)
-        else:
-            # Si no seleccionó archivo, intenta con carpeta
-            folder_path = filedialog.askdirectory(
-                title="Selecciona una carpeta con archivos de audio/video"
-            )
-            if folder_path:
-                self.folder_entry.delete(0, tk.END)
-                self.folder_entry.insert(0, folder_path)
+
+    def browse_dir(self):
+        """Abre diálogo para seleccionar una carpeta con archivos de audio/video."""
+        folder_path = filedialog.askdirectory(
+            title="Selecciona una carpeta con archivos de audio/video"
+        )
+        if folder_path:
+            self.folder_entry.delete(0, tk.END)
+            self.folder_entry.insert(0, folder_path)
     
     def _find_audio_files(self, folder):
-        """Busca recursivamente archivos de audio/video."""
+        """Busca recursivamente archivos de audio/video (case-insensitive)."""
         folder_path = Path(folder)
         audio_files = []
-        
         for file_path in folder_path.rglob('*'):
-            if file_path.is_file() and file_path.suffix.lower() in self.AUDIO_EXTENSIONS:
-                audio_files.append(str(file_path))
-        
+            if file_path.is_file():
+                ext = file_path.suffix.lower()
+                if ext in self.AUDIO_EXTENSIONS:
+                    audio_files.append(str(file_path))
         return sorted(audio_files)
     
     def add_to_queue(self):
@@ -416,14 +421,19 @@ class TranscriptorGUI:
             if not files:
                 messagebox.showinfo("Info", "No se encontraron archivos de audio/video en la carpeta.")
                 return
-            
+            nuevos = []
             for file_path in files:
                 if file_path not in self.queue:
                     self.queue.append(file_path)
                     self._add_to_queue_table(file_path)
                     added_count += 1
-            
-            self.log(f"📂 Se agregaron {added_count} archivo(s) de la carpeta")
+                    nuevos.append(file_path)
+            if nuevos:
+                self.log(f"📂 Se agregaron {added_count} archivo(s) de la carpeta:")
+                for f in nuevos:
+                    self.log(f"   - {Path(f).name}")
+            else:
+                self.log("ℹ️ Todos los archivos de la carpeta ya estaban en la cola.")
         
         else:
             messagebox.showwarning("Advertencia", "La ruta no existe o no es válida.")
