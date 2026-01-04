@@ -86,27 +86,25 @@ class TranscriptionWorker(threading.Thread):
             # helper para estimar ETA en segundos basado en segundos transcritos y tiempo transcurrido
             def estimate_eta_seconds_by_time(transcribed_seconds):
                 try:
-                    if not file_duration or transcribed_seconds <= 0:
+                    if not file_duration:
                         return None
+                    # Si no se ha transcrito nada, estimar como 1.2x la duración total + overhead
+                    if transcribed_seconds <= 0:
+                        return file_duration * 1.2 + 8.0
                     elapsed = max(0.001, time.time() - model_loaded_time)
-                    # velocidad observada: segundos de audio procesados por segundo real
                     speed = transcribed_seconds / elapsed
                     if speed <= 0:
-                        return None
+                        return file_duration * 1.2 + 8.0
                     remaining_audio = max(0.0, file_duration - transcribed_seconds)
                     remaining_sec = remaining_audio / speed
-                    # añadir overhead fijo para guardado y otros pasos
-                    overhead = 5.0
+                    overhead = 8.0
                     return remaining_sec + overhead
                 except Exception:
-                    return None
+                    return file_duration * 1.2 + 8.0
 
             # actualizar job status y emitir JOB_UPDATE indicando que el modelo ya está cargado
             try:
-                eta_secs = None
-                if file_duration:
-                    # antes de comenzar a transcribir no tenemos velocidad observada
-                    eta_secs = file_duration + 5.0
+                eta_secs = estimate_eta_seconds_by_time(0)
                 self.job.update_status("Modelo cargado", cumulative, eta_secs)
                 self.event_bus.emit(EventType.JOB_UPDATE, {
                     'job_id': self.job.job_id,
