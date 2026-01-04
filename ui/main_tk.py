@@ -209,10 +209,18 @@ class TranscriptorGUI:
                  relief='flat', bd=0, cursor='hand2', padx=12, pady=6,
                  activebackground=COLORS['accent_light']).pack(side='left', padx=(8, 0))
         
-        # Contador de cola
-        self.queue_label = tk.Label(input_inner, text="Cola: 0 archivo(s)", 
+        # Contador de cola y botón limpiar
+        queue_frame = tk.Frame(input_inner, bg=COLORS['bg_card'])
+        queue_frame.pack(anchor='w', pady=(4, 0), fill='x')
+        
+        self.queue_label = tk.Label(queue_frame, text="Cola: 0 archivo(s)", 
                                    font=('Segoe UI', 8), bg=COLORS['bg_card'], fg=COLORS['text_secondary'])
-        self.queue_label.pack(anchor='w', pady=(4, 0))
+        self.queue_label.pack(side='left')
+        
+        tk.Button(queue_frame, text="🗑️  Limpiar cola", command=self.clear_queue,
+                 font=('Segoe UI', 8), bg='#ef5350', fg='white',
+                 relief='flat', bd=0, cursor='hand2', padx=8, pady=2,
+                 activebackground='#e53935').pack(side='left', padx=(12, 0))
         
         # STATE TABLE CARD
         table_card = tk.Frame(content, bg=COLORS['bg_card'], relief='flat')
@@ -390,6 +398,28 @@ class TranscriptorGUI:
 
     def _update_queue_label(self):
         self.queue_label.config(text=f"Cola: {len(self.queue)} archivo(s)")
+
+    def clear_queue(self):
+        """Limpia la cola y el estado de todas las transcripciones."""
+        if self.processing:
+            messagebox.showwarning("Advertencia", "No se puede limpiar la cola mientras se está procesando.")
+            return
+        
+        if not self.queue and len(self.jobs_tree.get_children()) == 0:
+            messagebox.showinfo("Info", "No hay nada que limpiar.")
+            return
+        
+        # Confirmar limpieza
+        if messagebox.askyesno("Confirmar", "¿Limpiar toda la cola y el estado de transcripciones?"):
+            # Limpiar tabla completa (incluyendo transcripciones completadas)
+            for item in self.jobs_tree.get_children():
+                self.jobs_tree.delete(item)
+            
+            # Limpiar estructura de datos
+            self.queue.clear()
+            self.queue_items.clear()
+            self._update_queue_label()
+            self.log("🗑️ Cola y estado de transcripciones limpiados")
 
     def _open_config(self):
         dialog = ConfigDialog(self.root, self.config)
