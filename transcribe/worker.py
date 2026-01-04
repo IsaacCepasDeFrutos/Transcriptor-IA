@@ -23,6 +23,24 @@ def get_audio_duration(file_path):
         return None
 
 
+def generate_segments_by_duration(file_path, segment_duration_seconds=60):
+    """
+    Genera segmentos automáticos basados en la duración del archivo.
+    Si el archivo dura menos de segment_duration_seconds: retorna [None] (sin segmentos)
+    Si dura más: retorna lista de tuplas (start_time, end_time) en segundos
+    """
+    duration = get_audio_duration(file_path)
+    if duration is None or duration < segment_duration_seconds:
+        return [None]
+    
+    segments = []
+    for start in range(0, int(duration), segment_duration_seconds):
+        end = min(start + segment_duration_seconds, duration)
+        segments.append((start, end))
+    
+    return segments if segments else [None]
+
+
 class TranscriptionWorker(threading.Thread):
     def __init__(self, job: TranscriptionJob, event_bus: EventBus):
         super().__init__()

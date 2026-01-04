@@ -682,17 +682,20 @@ class TranscriptorGUI:
             self.progress_label.config(text="0%")
             
             segments = None
-            # decidir si segmentar el archivo: opción de usuario + tipo vídeo
+            # Segmentación inteligente: dividir por 1 minuto si está activado
             try:
-                # Si el usuario activó la segmentación, intentar segmentar cualquier archivo
+                # Si el usuario activó la segmentación, usar segmentación por duración
                 if self.config.get('segment_videos', False):
                     try:
-                        from transcribe.audio_splitter import split_audio
-                        segments = split_audio(file_path)
-                    except ImportError:
-                        segments = [None]
-                    except Exception:
-                        segments = [None]
+                        from transcribe.worker import generate_segments_by_duration
+                        segments = generate_segments_by_duration(file_path, segment_duration_seconds=60)
+                    except (ImportError, Exception):
+                        # Fallback a split_audio si está disponible
+                        try:
+                            from transcribe.audio_splitter import split_audio
+                            segments = split_audio(file_path)
+                        except (ImportError, Exception):
+                            segments = [None]
                 else:
                     # Si no se solicita segmentación por el usuario, respetar fast_mode como antes
                     if self.config.get('fast_mode', False):
