@@ -245,7 +245,7 @@ class TranscriptorGUI:
         self.folder_entry.pack(side='left', fill='both', expand=True, ipady=6)
         
 
-        tk.Button(file_frame, text="📁 Archivo", command=self.browse_file,
+        tk.Button(file_frame, text="📄 Archivo", command=self.browse_file,
              font=('Segoe UI', 9, 'bold'), bg=COLORS['accent_light'], fg='white',
              relief='flat', bd=0, cursor='hand2', padx=10, pady=6,
              activebackground=COLORS['accent']).pack(side='left', padx=(8, 0))
