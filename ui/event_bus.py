@@ -7,6 +7,7 @@ class EventType(Enum):
     PROGRESS = auto()
     DONE = auto()
     ERROR = auto()
+    JOB_UPDATE = auto()
 
 class Event:
     def __init__(self, event_type: EventType, payload=None):

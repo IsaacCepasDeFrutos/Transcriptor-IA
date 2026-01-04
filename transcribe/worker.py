@@ -4,6 +4,7 @@ from pathlib import Path
 import whisper
 from pydub import AudioSegment
 from transcribe.whisper_local import transcribe_file, transcribe_with_model
+import time
 from transcribe.job import TranscriptionJob
 from transcribe.settings import OutputFormat, TranscriptStyle
 from ui.event_bus import EventBus, EventType
@@ -45,6 +46,24 @@ class TranscriptionWorker(threading.Thread):
             self.event_bus.emit(EventType.LOG, f"Cargando modelo '{self.job.model_name}' en {self.job.device}...")
             model = whisper.load_model(self.job.model_name, device=self.job.device)
             cumulative += model_weight
+            # actualizar job status y emitir JOB_UPDATE
+            try:
+                elapsed = 0.0
+                if self.job.start_time:
+                    elapsed = time.time() - self.job.start_time
+                # estimación inicial indeterminada hasta avance real
+                eta = None
+                self.job.update_status("Cargando modelo", cumulative, eta)
+                self.event_bus.emit(EventType.JOB_UPDATE, {
+                    'job_id': self.job.job_id,
+                    'file_path': str(self.job.file_path),
+                    'file_name': self.job.file_path.name,
+                    'progress': cumulative,
+                    'status': self.job.status_message,
+                    'eta': eta
+                })
+            except Exception:
+                pass
             self.event_bus.emit(EventType.PROGRESS, min(cumulative, 1.0))
 
             results = []
@@ -65,6 +84,24 @@ class TranscriptionWorker(threading.Thread):
                     audio_segment.export(temp_file, format="wav")
                     file_to_transcribe = str(temp_file)
                     cumulative += seg_weight * prep_frac
+                    # Emitir JOB_UPDATE prep
+                    try:
+                        # Estimar ETA a partir del progreso si es posible
+                        eta = None
+                        if cumulative > 0 and self.job.start_time:
+                            elapsed = time.time() - self.job.start_time
+                            eta = elapsed * (1 - cumulative) / cumulative
+                        self.job.update_status(f"Preparando segmento {idx+1}/{n_segments}", cumulative, eta)
+                        self.event_bus.emit(EventType.JOB_UPDATE, {
+                            'job_id': self.job.job_id,
+                            'file_path': str(self.job.file_path),
+                            'file_name': self.job.file_path.name,
+                            'progress': cumulative,
+                            'status': self.job.status_message,
+                            'eta': eta
+                        })
+                    except Exception:
+                        pass
                     self.event_bus.emit(EventType.PROGRESS, min(cumulative, 1.0))
                 else:
                     file_to_transcribe = str(self.job.file_path)
@@ -74,12 +111,28 @@ class TranscriptionWorker(threading.Thread):
                 text = transcribe_with_model(model, file_to_transcribe, None)
 
                 cumulative += seg_weight * transcribe_frac
+                # Emitir JOB_UPDATE durante transcripción
+                try:
+                    eta = None
+                    if cumulative > 0 and self.job.start_time:
+                        elapsed = time.time() - self.job.start_time
+                        eta = elapsed * (1 - cumulative) / cumulative
+                    self.job.update_status(f"Transcribiendo segmento {idx+1}/{n_segments}", cumulative, eta)
+                    self.event_bus.emit(EventType.JOB_UPDATE, {
+                        'job_id': self.job.job_id,
+                        'file_path': str(self.job.file_path),
+                        'file_name': self.job.file_path.name,
+                        'progress': cumulative,
+                        'status': self.job.status_message,
+                        'eta': eta
+                    })
+                except Exception:
+                    pass
                 self.event_bus.emit(EventType.PROGRESS, min(cumulative, 1.0))
 
                 # Post-proceso: aplicar estilo, agregar al resultado
                 if self.job.settings.style == TranscriptStyle.TIMESTAMPED and segment:
                     text = f"[{segment[0]}s - {segment[1]}s] {text}"
-
                 results.append(text)
                 # Guardar resultado parcial en el job
                 try:
@@ -90,6 +143,22 @@ class TranscriptionWorker(threading.Thread):
                     pass
 
                 cumulative += seg_weight * post_frac
+                try:
+                    eta = None
+                    if cumulative > 0 and self.job.start_time:
+                        elapsed = time.time() - self.job.start_time
+                        eta = elapsed * (1 - cumulative) / cumulative
+                    self.job.update_status(f"Procesando resultado segmento {idx+1}/{n_segments}", cumulative, eta)
+                    self.event_bus.emit(EventType.JOB_UPDATE, {
+                        'job_id': self.job.job_id,
+                        'file_path': str(self.job.file_path),
+                        'file_name': self.job.file_path.name,
+                        'progress': cumulative,
+                        'status': self.job.status_message,
+                        'eta': eta
+                    })
+                except Exception:
+                    pass
                 self.event_bus.emit(EventType.PROGRESS, min(cumulative, 1.0))
 
                 # limpiar archivo temporal si existió
@@ -103,6 +172,23 @@ class TranscriptionWorker(threading.Thread):
             final_text = "\n".join(results)
             # Emitir inicio de guardado (parcial)
             self.event_bus.emit(EventType.LOG, "Guardando transcripción en disco...")
+            try:
+                eta = None
+                if cumulative > 0 and self.job.start_time:
+                    elapsed = time.time() - self.job.start_time
+                    eta = elapsed * (1 - cumulative) / cumulative
+                self.job.update_status("Guardando archivo", cumulative, eta)
+                self.event_bus.emit(EventType.JOB_UPDATE, {
+                    'job_id': self.job.job_id,
+                    'file_path': str(self.job.file_path),
+                    'file_name': self.job.file_path.name,
+                    'progress': cumulative + save_weight * 0.3,
+                    'status': self.job.status_message,
+                    'eta': eta
+                })
+            except Exception:
+                pass
+
             self.event_bus.emit(EventType.PROGRESS, min(cumulative + save_weight * 0.3, 1.0))
             output_path = self.save_transcription(final_text)
             cumulative += save_weight
@@ -110,6 +196,16 @@ class TranscriptionWorker(threading.Thread):
             try:
                 self.job.output_path = output_path
                 self.job.finish()
+                # job final update
+                self.job.update_status("Completado", 1.0, 0)
+                self.event_bus.emit(EventType.JOB_UPDATE, {
+                    'job_id': self.job.job_id,
+                    'file_path': str(self.job.file_path),
+                    'file_name': self.job.file_path.name,
+                    'progress': 1.0,
+                    'status': self.job.status_message,
+                    'eta': 0
+                })
             except Exception:
                 pass
 
