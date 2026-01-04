@@ -379,13 +379,14 @@ class TranscriptorGUI:
     def _add_to_queue_table(self, file_path):
         """Agrega un archivo a la tabla con estado 'En cola'."""
         file_name = Path(file_path).name
-        # Usar la ruta como ID único
-        tree_id = file_path
+        # Normalizar ruta para ID único (lowercase para evitar problemas en Windows)
+        normalized_path = str(Path(file_path)).lower()
+        tree_id = normalized_path
         if not self.jobs_tree.exists(tree_id):
             self.jobs_tree.insert('', 'end', iid=tree_id, values=(
                 file_name, "0%", "En cola", "-"
             ))
-            self.queue_items[file_path] = tree_id
+            self.queue_items[normalized_path] = tree_id
 
     def _update_queue_label(self):
         self.queue_label.config(text=f"Cola: {len(self.queue)} archivo(s)")
@@ -423,8 +424,8 @@ class TranscriptorGUI:
                 status = payload.get('status', '')
                 eta = payload.get('eta', None)
                 
-                # Usar file_path como ID si está disponible, para sincronizar con la cola
-                tree_id = file_path if file_path else jid
+                # Normalizar ruta para sincronizar con la cola (same normalization as in add_to_queue_table)
+                tree_id = str(Path(file_path)).lower() if file_path else jid
                 
                 if not self.jobs_tree.exists(tree_id):
                     self.jobs_tree.insert('', 'end', iid=tree_id, values=(
@@ -493,8 +494,9 @@ class TranscriptorGUI:
         self._update_queue_label()
         
         # Actualizar estado a "Procesando" en la tabla
-        if file_path in self.queue_items:
-            tree_id = self.queue_items[file_path]
+        normalized_path = str(Path(file_path)).lower()
+        if normalized_path in self.queue_items:
+            tree_id = self.queue_items[normalized_path]
             self.jobs_tree.item(tree_id, values=(
                 Path(file_path).name, "0%", "Cargando modelo...", "-"
             ))
