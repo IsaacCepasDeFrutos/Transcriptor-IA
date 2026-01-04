@@ -64,7 +64,8 @@ $dependencies = @(
     "numpy",
     "python-dotenv",
     "python-docx",
-    "odfpy"
+    "odfpy",
+    "srt"
 )
 
 Write-Log "Instalando dependencias Python..."
