@@ -1,7 +1,9 @@
 # transcribe/worker.py
 import threading
 from pathlib import Path
-from transcribe.whisper_local import transcribe_file
+import whisper
+from pydub import AudioSegment
+from transcribe.whisper_local import transcribe_file, transcribe_with_model
 from transcribe.job import TranscriptionJob
 from transcribe.settings import OutputFormat, TranscriptStyle
 from ui.event_bus import EventBus, EventType
@@ -20,24 +22,99 @@ class TranscriptionWorker(threading.Thread):
     def run(self):
         try:
             self.event_bus.emit(EventType.LOG, f"Comenzando transcripción: {self.job.file_path}")
+            # Marcar job como iniciado
+            try:
+                self.job.start()
+            except Exception:
+                pass
+
+            # Pesos para progreso: carga modelo, guardado, y reparto entre segmentos
+            n_segments = len(self.job.segments) or 1
+            model_weight = 0.05
+            save_weight = 0.05
+            remaining = 1.0 - model_weight - save_weight
+            per_segment_weight = remaining / n_segments
+            # Dentro de cada segmento: prep 10%, transcribe 80%, post 10%
+            prep_frac = 0.10
+            transcribe_frac = 0.80
+            post_frac = 0.10
+
+            cumulative = 0.0
+
+            # Cargar modelo una sola vez
+            self.event_bus.emit(EventType.LOG, f"Cargando modelo '{self.job.model_name}' en {self.job.device}...")
+            model = whisper.load_model(self.job.model_name, device=self.job.device)
+            cumulative += model_weight
+            self.event_bus.emit(EventType.PROGRESS, min(cumulative, 1.0))
+
             results = []
 
-            # Transcribir cada segmento
+            # Transcribir cada segmento con pasos internos
             for idx, segment in enumerate(self.job.segments):
                 seg_info = f"{segment[0]}-{segment[1]}s" if segment else "archivo completo"
-                self.event_bus.emit(EventType.LOG, f"[{self.job.device.upper()}] Procesando segmento {idx+1}/{len(self.job.segments)} ({seg_info})...")
-                text = transcribe_file(self.job.model_name, self.job.device, self.job.file_path, segment)
-                
+                self.event_bus.emit(EventType.LOG, f"[{self.job.device.upper()}] Procesando segmento {idx+1}/{n_segments} ({seg_info})...")
+
+                seg_weight = per_segment_weight
+                # Preparación (extracción) si aplica
+                if segment:
+                    # extraer temporalmente
+                    start, end = segment
+                    audio = AudioSegment.from_file(str(self.job.file_path))
+                    audio_segment = audio[start*1000:end*1000]
+                    temp_file = Path("temp_segment.wav")
+                    audio_segment.export(temp_file, format="wav")
+                    file_to_transcribe = str(temp_file)
+                    cumulative += seg_weight * prep_frac
+                    self.event_bus.emit(EventType.PROGRESS, min(cumulative, 1.0))
+                else:
+                    file_to_transcribe = str(self.job.file_path)
+
+                # Transcribir
+                # Transcribe the prepared file (if we created a temp file, pass no segment)
+                text = transcribe_with_model(model, file_to_transcribe, None)
+
+                cumulative += seg_weight * transcribe_frac
+                self.event_bus.emit(EventType.PROGRESS, min(cumulative, 1.0))
+
+                # Post-proceso: aplicar estilo, agregar al resultado
                 if self.job.settings.style == TranscriptStyle.TIMESTAMPED and segment:
                     text = f"[{segment[0]}s - {segment[1]}s] {text}"
-                
-                results.append(text)
-                progress = (idx + 1) / len(self.job.segments)
-                self.event_bus.emit(EventType.PROGRESS, progress)
 
+                results.append(text)
+                # Guardar resultado parcial en el job
+                try:
+                    self.job.set_result(idx, text)
+                    # actualizar progreso en el job (por compatibilidad)
+                    self.job.set_progress(idx + 1)
+                except Exception:
+                    pass
+
+                cumulative += seg_weight * post_frac
+                self.event_bus.emit(EventType.PROGRESS, min(cumulative, 1.0))
+
+                # limpiar archivo temporal si existió
+                if segment:
+                    try:
+                        temp_file.unlink(missing_ok=True)
+                    except Exception:
+                        pass
+
+            # Guardar archivo final — emitir progreso parcial durante el guardado
             final_text = "\n".join(results)
+            # Emitir inicio de guardado (parcial)
+            self.event_bus.emit(EventType.LOG, "Guardando transcripción en disco...")
+            self.event_bus.emit(EventType.PROGRESS, min(cumulative + save_weight * 0.3, 1.0))
             output_path = self.save_transcription(final_text)
-            self.job.output_path = output_path
+            cumulative += save_weight
+            # Guardar ruta real en el job
+            try:
+                self.job.output_path = output_path
+                self.job.finish()
+            except Exception:
+                pass
+
+            # Emitir progreso final y DONE
+            self.event_bus.emit(EventType.PROGRESS, min(cumulative, 1.0))
             self.event_bus.emit(EventType.DONE, self.job)
 
         except Exception as e:

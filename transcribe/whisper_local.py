@@ -2,6 +2,8 @@
 import whisper
 from pathlib import Path
 from pydub import AudioSegment
+from typing import Optional
+
 
 def transcribe_file(model_name: str, device: str, file_path: str, segment: tuple = None) -> str:
     """
@@ -39,6 +41,31 @@ def transcribe_file(model_name: str, device: str, file_path: str, segment: tuple
     text = result.get("text", "")
 
     # Limpiar archivo temporal si existe
+    if segment:
+        temp_file.unlink(missing_ok=True)
+
+    return text
+
+
+def transcribe_with_model(model, file_path: str, segment: Optional[tuple] = None) -> str:
+    """
+    Transcribe using an already-loaded `model`.
+    """
+    file_path = str(file_path)
+
+    if segment:
+        start, end = segment
+        audio = AudioSegment.from_file(file_path)
+        audio_segment = audio[start * 1000:end * 1000]
+        temp_file = Path("temp_segment.wav")
+        audio_segment.export(temp_file, format="wav")
+        file_to_transcribe = str(temp_file)
+    else:
+        file_to_transcribe = file_path
+
+    result = model.transcribe(file_to_transcribe)
+    text = result.get("text", "")
+
     if segment:
         temp_file.unlink(missing_ok=True)
 

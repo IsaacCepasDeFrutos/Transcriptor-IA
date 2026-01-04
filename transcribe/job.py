@@ -32,6 +32,7 @@ class TranscriptionJob:
 
         self.results: List[str] = ["" for _ in self.segments]
         self.error: Optional[str] = None
+        self.output_path: Optional[Path] = None
 
     # -----------------------
     # Métodos de estado
@@ -64,4 +65,5 @@ class TranscriptionJob:
         return "\n".join(self.results)
 
     def get_output_path(self) -> Path:
-        return self.file_path.with_suffix(".txt")
+        # Si se guardó con otro formato, devolver esa ruta; si no, usar .txt por defecto
+        return self.output_path if self.output_path is not None else self.file_path.with_suffix(".txt")

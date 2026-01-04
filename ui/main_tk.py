@@ -54,15 +54,20 @@ class TranscriptorGUI:
         self.log_text = scrolledtext.ScrolledText(self.root, width=80, height=20, state='disabled')
         self.log_text.grid(row=3, column=0, columnspan=3, padx=5, pady=5)
 
+        # Barra de progreso
+        self.progress_var = tk.DoubleVar(value=0.0)
+        self.progress_bar = ttk.Progressbar(self.root, variable=self.progress_var, maximum=100)
+        self.progress_bar.grid(row=4, column=0, columnspan=2, padx=5, pady=5, sticky='we')
+
         # Botones
-        tk.Button(self.root, text="Transcribir", command=self.start_transcription).grid(row=4, column=0, padx=5, pady=10)
-        tk.Button(self.root, text="Salir", command=self.root.destroy).grid(row=4, column=2, padx=5, pady=10)
+        tk.Button(self.root, text="Transcribir", command=self.start_transcription).grid(row=5, column=0, padx=5, pady=10)
+        tk.Button(self.root, text="Salir", command=self.root.destroy).grid(row=5, column=2, padx=5, pady=10)
 
         # ---------------------------
         # Configuración de salida
         # ---------------------------
         config_frame = tk.LabelFrame(self.root, text="Opciones de salida")
-        config_frame.grid(row=5, column=0, columnspan=3, sticky="we", padx=5, pady=5)
+        config_frame.grid(row=6, column=0, columnspan=3, sticky="we", padx=5, pady=5)
 
         # Formato
         tk.Label(config_frame, text="Formato de salida:").grid(row=0, column=0, sticky="w")
@@ -110,12 +115,22 @@ class TranscriptorGUI:
             if event.type == EventType.LOG:
                 self.log(event.payload)
             elif event.type == EventType.PROGRESS:
+                # Actualizar barra de progreso y log
+                try:
+                    self.progress_var.set(event.payload * 100)
+                except Exception:
+                    pass
                 self.log(f"[PROGRESO] {event.payload*100:.1f}%")
             elif event.type == EventType.ERROR:
                 messagebox.showerror("Error", event.payload)
                 self.log(f"[ERROR] {event.payload}")
             elif event.type == EventType.DONE:
                 job = event.payload
+                # Asegurar barra al 100%
+                try:
+                    self.progress_var.set(100)
+                except Exception:
+                    pass
                 self.log(f"[COMPLETADO] {job.get_output_path()}")
             event = self.event_bus.poll()
         self.root.after(200, self._poll_events)
@@ -153,6 +168,11 @@ class TranscriptorGUI:
         # Lanzar worker
         worker = TranscriptionWorker(job, self.event_bus)
         worker.start()
+        # Reiniciar barra de progreso
+        try:
+            self.progress_var.set(0)
+        except Exception:
+            pass
         self.log(f"Transcripción iniciada: {file_path}")
 
 
