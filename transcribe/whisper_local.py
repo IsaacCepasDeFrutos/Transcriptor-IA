@@ -47,9 +47,10 @@ def transcribe_file(model_name: str, device: str, file_path: str, segment: tuple
     return text
 
 
-def transcribe_with_model(model, file_path: str, segment: Optional[tuple] = None) -> str:
-    """
-    Transcribe using an already-loaded `model`.
+def transcribe_with_model(model, file_path: str, segment: Optional[tuple] = None):
+    """Transcribe using an already-loaded `model`.
+
+    Returns the full `result` dict returned by Whisper (includes `text` and `segments`).
     """
     file_path = str(file_path)
 
@@ -64,9 +65,8 @@ def transcribe_with_model(model, file_path: str, segment: Optional[tuple] = None
         file_to_transcribe = file_path
 
     result = model.transcribe(file_to_transcribe)
-    text = result.get("text", "")
 
     if segment:
         temp_file.unlink(missing_ok=True)
 
-    return text
+    return result

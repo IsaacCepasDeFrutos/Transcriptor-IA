@@ -2,8 +2,10 @@
 import tkinter as tk
 from tkinter import filedialog, ttk, scrolledtext, messagebox
 from pathlib import Path
+from pydub import AudioSegment
 from concurrent.futures import ThreadPoolExecutor
 import threading
+import json
 
 from transcribe.settings import TranscriptionSettings, OutputFormat, TranscriptStyle
 from transcribe.job import TranscriptionJob
@@ -26,10 +28,12 @@ COLORS = {
 
 class ConfigDialog(tk.Toplevel):
     """Ventana modal de configuración."""
-    def __init__(self, parent, initial_config):
-        super().__init__(parent)
+    def __init__(self, parent_app, initial_config):
+        # parent_app is the TranscriptorGUI instance; pass its root to Toplevel
+        super().__init__(parent_app.root)
+        self.parent_app = parent_app
         self.title("Configuración")
-        self.geometry("500x400")
+        self.geometry("600x600")
         self.resizable(False, False)
         self.configure(bg=COLORS['bg_main'])
         
@@ -38,8 +42,10 @@ class ConfigDialog(tk.Toplevel):
         self.format = initial_config.get('format', 'TXT')
         self.style = initial_config.get('style', 'PLAIN')
         self.fast_mode = initial_config.get('fast_mode', False)
+        self.segment_videos = initial_config.get('segment_videos', False)
         
-        self.transient(parent)
+        # make modal relative to the main window
+        self.transient(self.parent_app.root)
         self.grab_set()
         
         self._build_ui()
@@ -48,74 +54,103 @@ class ConfigDialog(tk.Toplevel):
         main = tk.Frame(self, bg=COLORS['bg_main'])
         main.pack(fill='both', expand=True, padx=0, pady=0)
         
+        # HEADER
         header = tk.Frame(main, bg=COLORS['bg_card'], height=60)
-        header.pack(fill='x')
+        header.pack(fill='x', padx=0, pady=0)
         header.configure(highlightthickness=1, highlightbackground=COLORS['border'])
         
         tk.Label(header, text="⚙️  Configuración", font=('Segoe UI', 14, 'bold'),
                 bg=COLORS['bg_card'], fg=COLORS['accent']).pack(padx=24, pady=16, anchor='w')
         
-        content = tk.Frame(main, bg=COLORS['bg_main'])
-        content.pack(fill='both', expand=True, padx=24, pady=20)
+        # CONTENT - Frame expandible para opciones
+        scroll_frame = tk.Frame(main, bg=COLORS['bg_main'])
+        scroll_frame.pack(fill='both', expand=True, padx=24, pady=20)
         
-        tk.Label(content, text="Modelo Whisper", font=('Segoe UI', 10, 'bold'),
+        tk.Label(scroll_frame, text="Modelo Whisper", font=('Segoe UI', 10, 'bold'),
                 bg=COLORS['bg_main'], fg=COLORS['text_primary']).pack(anchor='w', pady=(0, 8))
         
         self.model_var = tk.StringVar(value=self.model)
-        model_combo = ttk.Combobox(content, textvariable=self.model_var,
+        model_combo = ttk.Combobox(scroll_frame, textvariable=self.model_var,
                                    values=["tiny", "base", "small", "medium", "large"],
-                                   state="readonly", font=('Segoe UI', 10), width=30)
+                                   state="readonly", font=('Segoe UI', 10), width=40)
         model_combo.pack(fill='x', pady=(0, 16))
         
-        tk.Label(content, text="Formato de Salida", font=('Segoe UI', 10, 'bold'),
+        tk.Label(scroll_frame, text="Formato de Salida", font=('Segoe UI', 10, 'bold'),
                 bg=COLORS['bg_main'], fg=COLORS['text_primary']).pack(anchor='w', pady=(0, 8))
         
         self.format_var = tk.StringVar(value=self.format)
-        format_combo = ttk.Combobox(content, textvariable=self.format_var,
+        format_combo = ttk.Combobox(scroll_frame, textvariable=self.format_var,
                                    values=["TXT", "SRT", "VTT", "DOCX", "ODT"],
-                                   state="readonly", font=('Segoe UI', 10), width=30)
+                                   state="readonly", font=('Segoe UI', 10), width=40)
         format_combo.pack(fill='x', pady=(0, 16))
         
-        tk.Label(content, text="Estilo de Transcripción", font=('Segoe UI', 10, 'bold'),
+        tk.Label(scroll_frame, text="Estilo de Transcripción", font=('Segoe UI', 10, 'bold'),
                 bg=COLORS['bg_main'], fg=COLORS['text_primary']).pack(anchor='w', pady=(0, 8))
         
         self.style_var = tk.StringVar(value=self.style)
-        style_combo = ttk.Combobox(content, textvariable=self.style_var,
+        style_combo = ttk.Combobox(scroll_frame, textvariable=self.style_var,
                                   values=["PLAIN", "TIMESTAMPED"],
-                                  state="readonly", font=('Segoe UI', 10), width=30)
-        style_combo.pack(fill='x', pady=(0, 16))
+                                  state="readonly", font=('Segoe UI', 10), width=40)
+        style_combo.pack(fill='x', pady=(0, 20))
         
         self.fast_var = tk.BooleanVar(value=self.fast_mode)
-        tk.Checkbutton(content, text="Modo rápido (CPU + GPU)", variable=self.fast_var,
+        tk.Checkbutton(scroll_frame, text="Modo rápido (CPU + GPU)", variable=self.fast_var,
                       font=('Segoe UI', 10), bg=COLORS['bg_main'], fg=COLORS['text_primary'],
                       selectcolor=COLORS['bg_main'], activebackground=COLORS['bg_main'],
-                      activeforeground=COLORS['accent'], relief='flat', bd=0).pack(anchor='w', pady=(0, 24))
+                      activeforeground=COLORS['accent'], relief='flat', bd=0).pack(anchor='w', pady=(0, 12))
+
+        self.segment_videos_var = tk.BooleanVar(value=self.segment_videos)
+        tk.Checkbutton(scroll_frame, text="Segmentar archivos (audio y vídeo)", variable=self.segment_videos_var,
+                      font=('Segoe UI', 10), bg=COLORS['bg_main'], fg=COLORS['text_primary'],
+                      selectcolor=COLORS['bg_main'], activebackground=COLORS['bg_main'],
+                      activeforeground=COLORS['accent'], relief='flat', bd=0).pack(anchor='w', pady=(0, 30))
         
-        btn_frame = tk.Frame(content, bg=COLORS['bg_main'])
-        btn_frame.pack(fill='x')
-        
-        tk.Button(btn_frame, text="Guardar", command=self._on_save,
+        # BUTTONS - Frame fijo al final
+        btn_frame = tk.Frame(main, bg=COLORS['bg_main'])
+        btn_frame.pack(fill='x', padx=24, pady=16, side='bottom')
+
+        tk.Button(btn_frame, text="Guardar", command=self._on_apply,
                  bg=COLORS['success'], fg='white', font=('Segoe UI', 10, 'bold'),
-                 relief='flat', bd=0, padx=20, pady=10,
+                 relief='flat', bd=0, padx=24, pady=10, width=12,
                  activebackground='#1b5e20').pack(side='right', padx=(8, 0))
-        
+
         tk.Button(btn_frame, text="Cancelar", command=self._on_cancel,
                  bg=COLORS['surface'], fg=COLORS['text_primary'], font=('Segoe UI', 10),
-                 relief='flat', bd=0, padx=20, pady=10,
+                 relief='flat', bd=0, padx=24, pady=10, width=12,
                  activebackground=COLORS['border']).pack(side='right')
-    
     def _on_save(self):
         self.result = {
             'model': self.model_var.get(),
             'format': self.format_var.get(),
             'style': self.style_var.get(),
-            'fast_mode': self.fast_var.get()
+            'fast_mode': self.fast_var.get(),
+            'segment_videos': self.segment_videos_var.get()
         }
         self.destroy()
     
     def _on_cancel(self):
         self.result = None
         self.destroy()
+
+    def _on_apply(self):
+        """Guardar la configuración, aplicarla y cerrar el diálogo."""
+        cfg = {
+            'model': self.model_var.get(),
+            'format': self.format_var.get(),
+            'style': self.style_var.get(),
+            'fast_mode': self.fast_var.get(),
+            'segment_videos': self.segment_videos_var.get()
+        }
+        try:
+            self.parent_app.config.update(cfg)
+            try:
+                self.parent_app._save_user_config()
+            except Exception:
+                messagebox.showwarning("Configuración", "No se pudo guardar la configuración en disco.")
+            self.result = cfg
+            self.destroy()
+        except Exception:
+            messagebox.showwarning("Configuración", "No se pudo aplicar la configuración.")
 
 
 class TranscriptorGUI:
@@ -131,8 +166,18 @@ class TranscriptorGUI:
             'model': WHISPER_MODEL,
             'format': 'TXT',
             'style': 'PLAIN',
-            'fast_mode': False
+            'fast_mode': False,
+            'segment_videos': False
         }
+
+        # Ruta para persistir la configuración del usuario
+        try:
+            self._config_path = Path.cwd() / 'user_config.json'
+        except Exception:
+            self._config_path = Path('user_config.json')
+
+        # Cargar configuración persistida si existe
+        self._load_user_config()
         
         # Cola de transcripción
         self.queue = []  # Lista de rutas de archivo
@@ -174,7 +219,7 @@ class TranscriptorGUI:
         tk.Button(right, text="⚙️  Configuración", command=self._open_config,
                  bg=COLORS['accent_light'], fg='white', font=('Segoe UI', 9, 'bold'),
                  relief='flat', bd=0, cursor='hand2', padx=14, pady=6,
-                 activebackground=COLORS['accent']).pack()
+                 activebackground=COLORS['accent']).pack(side='right')
         
         # CONTENT
         content = tk.Frame(main, bg=COLORS['bg_main'])
@@ -217,6 +262,10 @@ class TranscriptorGUI:
                                    font=('Segoe UI', 8), bg=COLORS['bg_card'], fg=COLORS['text_secondary'])
         self.queue_label.pack(side='left')
         
+        self.queue_eta_label = tk.Label(queue_frame, text="ETA cola: -",
+                        font=('Segoe UI', 8), bg=COLORS['bg_card'], fg=COLORS['text_secondary'])
+        self.queue_eta_label.pack(side='left', padx=(12,0))
+        
         tk.Button(queue_frame, text="🗑️  Limpiar cola", command=self.clear_queue,
                  font=('Segoe UI', 8), bg='#ef5350', fg='white',
                  relief='flat', bd=0, cursor='hand2', padx=8, pady=2,
@@ -236,15 +285,17 @@ class TranscriptorGUI:
         table_inner = tk.Frame(table_card, bg=COLORS['bg_card'])
         table_inner.pack(fill='both', expand=True, padx=16, pady=(0, 14))
         
-        cols = ("file", "percent", "status", "eta")
+        cols = ("file", "duration", "percent", "status", "eta")
         self.jobs_tree = ttk.Treeview(table_inner, columns=cols, show='headings', height=8)
         self.jobs_tree.heading('file', text='Archivo')
+        self.jobs_tree.heading('duration', text='Duración')
         self.jobs_tree.heading('percent', text='%')
         self.jobs_tree.heading('status', text='Estado')
         self.jobs_tree.heading('eta', text='ETA')
-        self.jobs_tree.column('file', width=430)
+        self.jobs_tree.column('file', width=350)
+        self.jobs_tree.column('duration', width=80, anchor='center')
         self.jobs_tree.column('percent', width=60, anchor='center')
-        self.jobs_tree.column('status', width=200)
+        self.jobs_tree.column('status', width=180)
         self.jobs_tree.column('eta', width=100, anchor='center')
         
         scrollbar = ttk.Scrollbar(table_inner, orient='vertical', command=self.jobs_tree.yview)
@@ -390,14 +441,41 @@ class TranscriptorGUI:
         # Normalizar ruta para ID único (lowercase para evitar problemas en Windows)
         normalized_path = str(Path(file_path)).lower()
         tree_id = normalized_path
+        # Calcular duración (segundos) si es posible
+        duration = None
+        try:
+            audio = AudioSegment.from_file(str(file_path))
+            duration = len(audio) / 1000.0
+        except Exception:
+            duration = None
+
         if not self.jobs_tree.exists(tree_id):
             self.jobs_tree.insert('', 'end', iid=tree_id, values=(
-                file_name, "0%", "En cola", "-"
+                file_name, self._format_duration(duration), "0%", "En cola", "-"
             ))
-            self.queue_items[normalized_path] = tree_id
+            # Guardar metadata para este item
+            self.queue_items[normalized_path] = {'tree_id': tree_id, 'duration': duration}
 
     def _update_queue_label(self):
         self.queue_label.config(text=f"Cola: {len(self.queue)} archivo(s)")
+        # Calcular ETA estimada de la cola sumando duraciones conocidas
+        try:
+            multiplier = 1.1  # factor heurístico (por modelo/overhead)
+            overhead_per_file = 8  # segundos de overhead por archivo
+            total_sec = 0
+            for p in self.queue:
+                normalized = str(Path(p)).lower()
+                entry = self.queue_items.get(normalized)
+                dur = None
+                if isinstance(entry, dict):
+                    dur = entry.get('duration')
+                # fallback a cero
+                if not dur:
+                    dur = 0
+                total_sec += dur * multiplier + overhead_per_file
+            self.queue_eta_label.config(text=f"ETA cola: {self._format_eta(total_sec)}")
+        except Exception:
+            self.queue_eta_label.config(text="ETA cola: -")
 
     def clear_queue(self):
         """Limpia la cola y el estado de todas las transcripciones."""
@@ -422,10 +500,15 @@ class TranscriptorGUI:
             self.log("🗑️ Cola y estado de transcripciones limpiados")
 
     def _open_config(self):
-        dialog = ConfigDialog(self.root, self.config)
+        dialog = ConfigDialog(self, self.config)
         self.root.wait_window(dialog)
         if dialog.result:
             self.config = dialog.result
+            # persistir en disco
+            try:
+                self._save_user_config()
+            except Exception:
+                self.log("⚠️ No se pudo guardar la configuración en disco")
 
     def log(self, message: str):
         self.log_text.configure(state='normal')
@@ -453,18 +536,48 @@ class TranscriptorGUI:
                 progress = payload.get('progress', 0.0)
                 status = payload.get('status', '')
                 eta = payload.get('eta', None)
-                
-                # Normalizar ruta para sincronizar con la cola (same normalization as in add_to_queue_table)
+                file_duration = payload.get('file_duration', None)
+
+                # Normalizar ruta para sincronizar con la cola
                 tree_id = str(Path(file_path)).lower() if file_path else jid
-                
+
+                # Si no tenemos duration desde el evento, intentar leer de metadata en queue_items
+                if not file_duration and tree_id in self.queue_items:
+                    entry = self.queue_items.get(tree_id)
+                    if isinstance(entry, dict):
+                        file_duration = entry.get('duration')
+
+                # Insertar o actualizar fila con la columna de duración
                 if not self.jobs_tree.exists(tree_id):
                     self.jobs_tree.insert('', 'end', iid=tree_id, values=(
-                        fname, f"{progress*100:.0f}%", status, self._format_eta(eta)
+                        fname, self._format_duration(file_duration), f"{progress*100:.0f}%", status, self._format_eta(eta)
                     ))
+                    # guardar metadata si no existía
+                    if tree_id not in self.queue_items:
+                        self.queue_items[tree_id] = {'tree_id': tree_id, 'duration': file_duration}
                 else:
                     self.jobs_tree.item(tree_id, values=(
-                        fname, f"{progress*100:.0f}%", status, self._format_eta(eta)
+                        fname, self._format_duration(file_duration), f"{progress*100:.0f}%", status, self._format_eta(eta)
                     ))
+                # Actualizar ETA de la cola incluyendo el archivo en curso
+                try:
+                    multiplier = 1.1
+                    overhead_per_file = 8
+                    queued_sec = 0
+                    for p in self.queue:
+                        n = str(Path(p)).lower()
+                        e = self.queue_items.get(n)
+                        dur = None
+                        if isinstance(e, dict):
+                            dur = e.get('duration')
+                        if not dur:
+                            dur = 0
+                        queued_sec += dur * multiplier + overhead_per_file
+                    current_eta = eta if eta and eta > 0 else 0
+                    total_eta = current_eta + queued_sec
+                    self.queue_eta_label.config(text=f"ETA cola: {self._format_eta(total_eta)}")
+                except Exception:
+                    pass
             elif event.type == EventType.ERROR:
                 messagebox.showerror("Error", event.payload)
                 self.log(f"❌ {event.payload}")
@@ -496,6 +609,37 @@ class TranscriptorGUI:
         except Exception:
             return "-"
 
+    def _format_duration(self, seconds):
+        if seconds is None or seconds <= 0:
+            return "-"
+        try:
+            s = int(seconds)
+            m, sec = divmod(s, 60)
+            if m:
+                return f"{m}m {sec}s"
+            return f"{sec}s"
+        except Exception:
+            return "-"
+
+    def _load_user_config(self):
+        try:
+            if self._config_path.exists():
+                with open(self._config_path, 'r', encoding='utf-8') as f:
+                    data = json.load(f)
+                    # Merge defaults with persisted
+                    for k, v in data.items():
+                        self.config[k] = v
+        except Exception:
+            # no bloquear si falla la carga
+            pass
+
+    def _save_user_config(self):
+        try:
+            with open(self._config_path, 'w', encoding='utf-8') as f:
+                json.dump(self.config, f, ensure_ascii=False, indent=2)
+        except Exception:
+            raise
+
     def start_queue(self):
         """Inicia la transcripción de la cola."""
         if not self.queue:
@@ -526,9 +670,11 @@ class TranscriptorGUI:
         # Actualizar estado a "Procesando" en la tabla
         normalized_path = str(Path(file_path)).lower()
         if normalized_path in self.queue_items:
-            tree_id = self.queue_items[normalized_path]
+            entry = self.queue_items.get(normalized_path)
+            tree_id = entry['tree_id'] if isinstance(entry, dict) else entry
+            duration = entry.get('duration') if isinstance(entry, dict) else None
             self.jobs_tree.item(tree_id, values=(
-                Path(file_path).name, "0%", "Cargando modelo...", "-"
+                Path(file_path).name, self._format_duration(duration), "0%", "Cargando modelo...", "-"
             ))
         
         try:
@@ -536,13 +682,30 @@ class TranscriptorGUI:
             self.progress_label.config(text="0%")
             
             segments = None
-            if self.config['fast_mode']:
-                try:
-                    from transcribe.audio_splitter import split_audio
-                    segments = split_audio(file_path)
-                except ImportError:
-                    segments = [None]
-            else:
+            # decidir si segmentar el archivo: opción de usuario + tipo vídeo
+            try:
+                # Si el usuario activó la segmentación, intentar segmentar cualquier archivo
+                if self.config.get('segment_videos', False):
+                    try:
+                        from transcribe.audio_splitter import split_audio
+                        segments = split_audio(file_path)
+                    except ImportError:
+                        segments = [None]
+                    except Exception:
+                        segments = [None]
+                else:
+                    # Si no se solicita segmentación por el usuario, respetar fast_mode como antes
+                    if self.config.get('fast_mode', False):
+                        try:
+                            from transcribe.audio_splitter import split_audio
+                            segments = split_audio(file_path)
+                        except ImportError:
+                            segments = [None]
+                        except Exception:
+                            segments = [None]
+                    else:
+                        segments = [None]
+            except Exception:
                 segments = [None]
 
             job = TranscriptionJob(file_path, self.config['model'], WHISPER_DEVICE, segments)
