@@ -133,7 +133,7 @@ python main.py
 - **Archivos Temporales**: `%APPDATA%\TranscriptorIA\temp\`
 - **Logs**: `install.log`
 
-## � Requisitos del Sistema
+## **W** Requisitos del Sistema
 
 - **OS**: Windows 10/11
 - **Python**: 3.8 - 3.12
@@ -173,9 +173,6 @@ pip uninstall pyinstaller
 pip install pyinstaller==6.17.0
 ```
 
-### Antivirus Bloquea el .exe
-Los ejecutables de PyInstaller generan falsos positivos. Añade excepción en Windows Defender.
-
 ### Depuración de Imports
 ```powershell
 # Verificar imports en ejecutable
@@ -194,35 +191,6 @@ Los ejecutables de PyInstaller generan falsos positivos. Añade excepción en Wi
 
 ---
 
-## 🤝 Contribuir
-
-### Proceso de Contribución
-
-1. **Fork** el proyecto
-2. **Crea una rama** (`git checkout -b feature/MiFeature`)
-3. **Commit** cambios (`git commit -m 'feat: agregar MiFeature'`)
-4. **Push** (`git push origin feature/MiFeature`)
-5. **Abre un Pull Request**
-
-### Convenciones de Commits
-
-- `feat:` Nueva funcionalidad
-- `fix:` Corrección de bug
-- `docs:` Cambios en documentación
-- `style:` Formato de código
-- `refactor:` Refactorización
-- `test:` Agregar/modificar tests
-- `chore:` Tareas de mantenimiento
-
-### Código de Conducta
-
-- Código limpio y documentado
-- Seguir PEP 8 para Python
-- Comentarios en español
-- Tests para nuevas funcionalidades
-
----
-
 ## 📄 Licencia
 
 **MIT License** - Código abierto y libre para uso comercial y personal.
@@ -238,14 +206,6 @@ Ver [LICENSE](LICENSE) para más detalles.
 - **[FFmpeg](https://ffmpeg.org/)** - Procesamiento multimedia
 - **[PyInstaller](https://pyinstaller.org/)** - Empaquetado de ejecutables Python
 - **Comunidad Open Source** - Por todas las librerías utilizadas
-
----
-
-## 📞 Contacto y Soporte
-
-- **Issues**: [GitHub Issues](https://github.com/tu-usuario/Transcriptor-IA/issues)
-- **Documentación Usuario**: Ver [LEEME.md](LEEME.md)
-- **Guía Rápida**: Ver [GUIA_RAPIDA.md](GUIA_RAPIDA.md)
 
 ---
 
