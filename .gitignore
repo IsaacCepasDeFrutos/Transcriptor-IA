@@ -28,6 +28,13 @@ MANIFEST
 .ipynb_checkpoints/
 
 # ================================
+# PyInstaller
+# ================================
+*.spec
+*.manifest
+*.exe.config
+
+# ================================
 # Virtual Environments
 # ================================
 venv/

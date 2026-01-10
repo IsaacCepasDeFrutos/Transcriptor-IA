@@ -1,7 +1,15 @@
-# install.ps1 - Instalador robusto y totalmente automatico para Transcriptor IA
-# Detecta hardware, valida dependencias, maneja errores y configura el entorno perfectamente
+# install.ps1 - Instalador y Compilador Transcriptor IA
+# Detecta hardware, valida dependencias, maneja errores, configura el entorno y compila a .exe
 
 #Requires -Version 5.1
+
+param(
+    [switch]$Compile = $false,      # Compilar a .exe despues de instalar
+    [switch]$CompileOnly = $false,  # Solo compilar (sin reinstalar)
+    [switch]$OneFile = $false,      # Compilar en un solo archivo
+    [switch]$Console = $false,      # Mostrar consola en el ejecutable
+    [switch]$Clean = $false         # Limpiar compilaciones anteriores
+)
 
 # Configuracion de manejo de errores
 $ErrorActionPreference = "Stop"
@@ -1016,6 +1024,17 @@ function Main {
             exit 1
         }
         
+        # Si se solicito compilacion, ejecutarla
+        if ($Compile -and -not $CompileOnly) {
+            Write-Host "`n"
+            Write-Host ("=" * 70) -ForegroundColor Cyan
+            Write-Host "  INICIANDO COMPILACION A EJECUTABLE" -ForegroundColor Cyan
+            Write-Host ("=" * 70) -ForegroundColor Cyan
+            Write-Host ""
+            
+            Start-Compilation -OneFile $OneFile -ShowConsole $Console -Clean $Clean
+        }
+        
     } catch {
         Write-Log "ERROR CRITICO: $($_.Exception.Message)" -Level ERROR
         Write-Log "Stack Trace: $($_.ScriptStackTrace)" -Level ERROR
@@ -1029,6 +1048,259 @@ function Main {
         Write-Host "  Consulte el log para mas detalles: $script:LogFile" -ForegroundColor Yellow
         Write-Host ""
         
+        exit 1
+    }
+}
+
+# ============================================================================
+# FUNCIONES DE COMPILACION
+# ============================================================================
+
+function Install-PyInstaller {
+    Write-Log "Verificando PyInstaller..." -Level INFO
+    
+    try {
+        $pyInstallerCheck = & ".\venv\Scripts\python.exe" -c "import pyinstaller; print(pyinstaller.__version__)" 2>&1 | Out-String
+        
+        if ($LASTEXITCODE -eq 0 -and $pyInstallerCheck -match "\d+\.\d+") {
+            $version = $pyInstallerCheck.Trim()
+            Write-Log "PyInstaller ya instalado (version: $version)" -Level INFO
+            return
+        }
+    } catch {
+        # PyInstaller no esta instalado, continuar con instalacion
+    }
+    
+    Write-Log "Instalando PyInstaller..." -Level INFO
+    $installOutput = & ".\venv\Scripts\python.exe" -m pip install pyinstaller 2>&1 | Out-String
+    
+    if ($LASTEXITCODE -ne 0) {
+        Write-Log "Error al instalar PyInstaller: $installOutput" -Level ERROR
+        throw "Fallo instalacion de PyInstaller"
+    }
+    
+    Write-Log "PyInstaller instalado correctamente" -Level SUCCESS
+}
+
+function Remove-OldBuild {
+    Write-Log "Limpiando compilaciones anteriores..." -Level INFO
+    
+    $dirsToRemove = @("build", "dist", "*.spec")
+    
+    foreach ($item in $dirsToRemove) {
+        if (Test-Path $item) {
+            Remove-Item -Path $item -Recurse -Force -ErrorAction SilentlyContinue
+            Write-Log "Eliminado: $item" -Level INFO
+        }
+    }
+    
+    Write-Log "Limpieza completada" -Level SUCCESS
+}
+
+function Build-Executable {
+    param(
+        [bool]$OneFile,
+        [bool]$ShowConsole
+    )
+    
+    Write-Log "Iniciando compilacion..." -Level INFO
+    
+    $appName = "TranscriptorIA"
+    
+    # Construir comando PyInstaller
+    $pyInstallerArgs = @(
+        "--name=$appName",
+        "--clean",
+        "--noconfirm"
+    )
+    
+    # Tipo de compilacion
+    if ($OneFile) {
+        $pyInstallerArgs += "--onefile"
+        Write-Log "Modo: Un solo archivo ejecutable" -Level INFO
+    } else {
+        $pyInstallerArgs += "--onedir"
+        Write-Log "Modo: Directorio con ejecutable y dependencias" -Level INFO
+    }
+    
+    # Mostrar/Ocultar consola
+    if (-not $ShowConsole) {
+        $pyInstallerArgs += "--windowed"
+        Write-Log "Consola: Oculta (modo GUI)" -Level INFO
+    } else {
+        $pyInstallerArgs += "--console"
+        Write-Log "Consola: Visible (modo debug)" -Level INFO
+    }
+    
+    # Icono (si existe)
+    if (Test-Path "icon.ico") {
+        $pyInstallerArgs += "--icon=icon.ico"
+        Write-Log "Icono encontrado: icon.ico" -Level INFO
+    }
+    
+    # Agregar datos necesarios
+    $pyInstallerArgs += "--add-data=ffmpeg;ffmpeg"
+    
+    if (Test-Path ".env") {
+        $pyInstallerArgs += "--add-data=.env;."
+    }
+    
+    # Agregar assets de Whisper
+    try {
+        $whisperPath = & ".\venv\Scripts\python.exe" -c "import whisper, os; print(os.path.dirname(whisper.__file__))" 2>$null
+        if ($whisperPath -and (Test-Path "$whisperPath\assets")) {
+            $pyInstallerArgs += "--add-data=$whisperPath\assets;whisper\assets"
+            Write-Log "Assets de Whisper encontrados" -Level INFO
+        }
+    } catch {
+        Write-Log "No se pudieron detectar assets de Whisper" -Level WARN
+    }
+    
+    # Modulos ocultos
+    $hiddenImports = @("whisper", "torch", "torchaudio", "torchvision", "tkinter", "pydub", "numpy", "tqdm", "dotenv", "docx", "odf", "srt", "ffmpeg")
+    foreach ($module in $hiddenImports) {
+        $pyInstallerArgs += "--hidden-import=$module"
+    }
+    
+    # Excluir modulos innecesarios
+    $excludeModules = @("matplotlib", "pytest", "IPython", "jupyter")
+    foreach ($module in $excludeModules) {
+        $pyInstallerArgs += "--exclude-module=$module"
+    }
+    
+    # Archivo principal
+    $pyInstallerArgs += "main.py"
+    
+    Write-Log "Ejecutando PyInstaller..." -Level INFO
+    
+    $pyInstallerExe = ".\venv\Scripts\pyinstaller.exe"
+    & $pyInstallerExe @pyInstallerArgs
+    
+    if ($LASTEXITCODE -ne 0) {
+        Write-Log "Error durante la compilacion" -Level ERROR
+        throw "Fallo compilacion"
+    }
+    
+    Write-Log "Compilacion completada" -Level SUCCESS
+}
+
+function Test-CompiledExecutable {
+    param([bool]$OneFile)
+    
+    Write-Log "Verificando ejecutable..." -Level INFO
+    
+    $exePath = if ($OneFile) { "dist\TranscriptorIA.exe" } else { "dist\TranscriptorIA\TranscriptorIA.exe" }
+    
+    if (-not (Test-Path $exePath)) {
+        Write-Log "No se encontro el ejecutable" -Level ERROR
+        return $false
+    }
+    
+    $exeSize = (Get-Item $exePath).Length / 1MB
+    Write-Log "Ejecutable creado: $exePath ($([math]::Round($exeSize, 2)) MB)" -Level SUCCESS
+    
+    return $true
+}
+
+function Show-CompilationSummary {
+    param([string]$Duration, [bool]$OneFile)
+    
+    Write-Host "`n"
+    Write-Host ("=" * 70) -ForegroundColor Green
+    Write-Host "  COMPILACION COMPLETADA CON EXITO" -ForegroundColor Green
+    Write-Host ("=" * 70) -ForegroundColor Green
+    Write-Host ""
+    Write-Host "  Duracion: $Duration" -ForegroundColor Cyan
+    Write-Host ""
+    Write-Host "  EJECUTAR:" -ForegroundColor Yellow
+    if ($OneFile) {
+        Write-Host "    .\dist\TranscriptorIA.exe" -ForegroundColor White
+    } else {
+        Write-Host "    .\dist\TranscriptorIA\TranscriptorIA.exe" -ForegroundColor White
+    }
+    Write-Host ""
+    Write-Host ("=" * 70) -ForegroundColor Green
+    Write-Host ""
+}
+
+function Start-Compilation {
+    param([bool]$OneFile, [bool]$ShowConsole, [bool]$Clean)
+    
+    $compileStartTime = Get-Date
+    
+    try {
+        Install-PyInstaller
+        if ($Clean) { Remove-OldBuild }
+        Build-Executable -OneFile $OneFile -ShowConsole $ShowConsole
+        $success = Test-CompiledExecutable -OneFile $OneFile
+        
+        if ($success) {
+            $duration = (Get-Date) - $compileStartTime
+            $durationStr = "{0:mm}:{0:ss}" -f $duration
+            Show-CompilationSummary -Duration $durationStr -OneFile $OneFile
+            
+            # Crear acceso directo en la raiz del proyecto
+            Create-Shortcut -OneFile $OneFile
+        } else {
+            throw "Error en compilacion"
+        }
+    } catch {
+        Write-Log "Error en compilacion: $_" -Level ERROR
+        throw
+    }
+}
+
+function Create-Shortcut {
+    param([bool]$OneFile)
+    
+    try {
+        $WshShell = New-Object -comObject WScript.Shell
+        $ShortcutPath = "$PSScriptRoot\Transcriptor IA.lnk"
+        $Shortcut = $WshShell.CreateShortcut($ShortcutPath)
+        
+        if ($OneFile) {
+            $Shortcut.TargetPath = "$PSScriptRoot\dist\TranscriptorIA.exe"
+            $Shortcut.WorkingDirectory = "$PSScriptRoot\dist"
+        } else {
+            $Shortcut.TargetPath = "$PSScriptRoot\dist\TranscriptorIA\TranscriptorIA.exe"
+            $Shortcut.WorkingDirectory = "$PSScriptRoot\dist\TranscriptorIA"
+        }
+        
+        $Shortcut.Description = "Transcriptor IA - Transcripcion de Audio y Video con OpenAI Whisper"
+        $Shortcut.Save()
+        
+        Write-Log "Acceso directo creado: Transcriptor IA.lnk" -Level SUCCESS
+        
+        Write-Host ""
+        Write-Host ("=" * 70) -ForegroundColor Green
+        Write-Host "  ACCESO DIRECTO CREADO" -ForegroundColor Green
+        Write-Host ("=" * 70) -ForegroundColor Green
+        Write-Host ""
+        Write-Host "  Ubicacion: Transcriptor IA.lnk" -ForegroundColor Cyan
+        Write-Host "  Haz doble click para ejecutar la aplicacion" -ForegroundColor Yellow
+        Write-Host ""
+        
+    } catch {
+        Write-Log "No se pudo crear el acceso directo: $_" -Level WARN
+    }
+}
+
+# ============================================================================
+# PUNTO DE ENTRADA
+# ============================================================================
+
+if ($CompileOnly) {
+    Write-Host ""
+    Write-Host ("=" * 70) -ForegroundColor Cyan
+    Write-Host "  TRANSCRIPTOR IA - COMPILADOR" -ForegroundColor Cyan
+    Write-Host ("=" * 70) -ForegroundColor Cyan
+    Write-Host ""
+    
+    try {
+        Start-Compilation -OneFile $OneFile -ShowConsole $Console -Clean $Clean
+        exit 0
+    } catch {
+        Write-Host "`nERROR: $($_.Exception.Message)" -ForegroundColor Red
         exit 1
     }
 }

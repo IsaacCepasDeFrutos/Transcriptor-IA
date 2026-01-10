@@ -134,11 +134,12 @@ class TranscriptionWorker(threading.Thread):
                 seg_weight = per_segment_weight
                 # Preparación (extracción) si aplica
                 if segment:
+                    from app_config import get_temp_dir
                     # extraer temporalmente
                     start, end = segment
                     audio = AudioSegment.from_file(str(self.job.file_path))
                     audio_segment = audio[start*1000:end*1000]
-                    temp_file = Path("temp_segment.wav")
+                    temp_file = get_temp_dir() / "temp_segment.wav"
                     audio_segment.export(temp_file, format="wav")
                     file_to_transcribe = str(temp_file)
                     cumulative += seg_weight * prep_frac

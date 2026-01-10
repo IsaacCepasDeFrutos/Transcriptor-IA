@@ -171,10 +171,8 @@ class TranscriptorGUI:
         }
 
         # Ruta para persistir la configuración del usuario
-        try:
-            self._config_path = Path.cwd() / 'user_config.json'
-        except Exception:
-            self._config_path = Path('user_config.json')
+        from app_config import get_user_data_dir
+        self._config_path = get_user_data_dir() / 'user_config.json'
 
         # Cargar configuración persistida si existe
         self._load_user_config()

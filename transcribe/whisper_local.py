@@ -27,10 +27,11 @@ def transcribe_file(model_name: str, device: str, file_path: str, segment: tuple
     
     # Si se quiere un segmento, extraerlo temporalmente
     if segment:
+        from app_config import get_temp_dir
         start, end = segment
         audio = AudioSegment.from_file(file_path)
         audio_segment = audio[start*1000:end*1000]  # convertir a milisegundos
-        temp_file = Path("temp_segment.wav")
+        temp_file = get_temp_dir() / "temp_segment.wav"
         audio_segment.export(temp_file, format="wav")
         file_to_transcribe = str(temp_file)
     else:
@@ -55,10 +56,11 @@ def transcribe_with_model(model, file_path: str, segment: Optional[tuple] = None
     file_path = str(file_path)
 
     if segment:
+        from app_config import get_temp_dir
         start, end = segment
         audio = AudioSegment.from_file(file_path)
         audio_segment = audio[start * 1000:end * 1000]
-        temp_file = Path("temp_segment.wav")
+        temp_file = get_temp_dir() / "temp_segment.wav"
         audio_segment.export(temp_file, format="wav")
         file_to_transcribe = str(temp_file)
     else:

@@ -7,6 +7,52 @@ import torch
 
 load_dotenv()
 
+# ============================================================================
+# FUNCIONES DE RUTAS PARA PYINSTALLER
+# ============================================================================
+
+def is_frozen():
+    """Detecta si la app esta ejecutandose como ejecutable de PyInstaller."""
+    return getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS')
+
+def get_base_path():
+    """Obtiene la ruta base de la aplicacion (funciona en dev y en .exe)."""
+    if is_frozen():
+        # Ejecutandose como .exe - usar carpeta del ejecutable
+        return Path(sys.executable).parent
+    else:
+        # Ejecutandose en desarrollo
+        return Path(__file__).parent
+
+def get_resource_path(relative_path):
+    """Obtiene ruta absoluta a un recurso (funciona en dev y en .exe)."""
+    if is_frozen():
+        # PyInstaller crea una carpeta temporal y guarda el path en _MEIPASS
+        base_path = Path(sys._MEIPASS)
+    else:
+        base_path = Path(__file__).parent
+    
+    return base_path / relative_path
+
+def get_user_data_dir():
+    """Obtiene directorio para datos de usuario (config, cache, etc)."""
+    if sys.platform == 'win32':
+        base = Path(os.environ.get('APPDATA', Path.home()))
+    elif sys.platform == 'darwin':
+        base = Path.home() / 'Library' / 'Application Support'
+    else:
+        base = Path.home() / '.local' / 'share'
+    
+    app_dir = base / 'TranscriptorIA'
+    app_dir.mkdir(parents=True, exist_ok=True)
+    return app_dir
+
+def get_temp_dir():
+    """Obtiene directorio para archivos temporales."""
+    temp_dir = get_user_data_dir() / 'temp'
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    return temp_dir
+
 def _auto_device():
     if torch.cuda.is_available():
         return "cuda"
@@ -14,14 +60,14 @@ def _auto_device():
 
 def configure_ffmpeg():
     """Detecta y configura FFmpeg para pydub. Debe llamarse ANTES de importar pydub"""
-    # Buscar FFmpeg en la carpeta local del proyecto
-    project_root = Path(__file__).parent
-    ffmpeg_dirs = [
-        project_root / "ffmpeg",
+    # Buscar FFmpeg en diferentes ubicaciones
+    search_paths = [
+        get_resource_path("ffmpeg"),  # Dentro del ejecutable
+        get_base_path() / "ffmpeg",   # Junto al ejecutable
     ]
     
     ffmpeg_path = None
-    for base_dir in ffmpeg_dirs:
+    for base_dir in search_paths:
         if base_dir.exists():
             # Buscar recursivamente ffmpeg.exe
             for ffmpeg_exe in base_dir.rglob("ffmpeg.exe"):
@@ -42,8 +88,24 @@ def configure_ffmpeg():
     print("[CONFIG] FFmpeg no encontrado localmente")
     return False
 
+def configure_whisper_cache():
+    """Configura el directorio de cache de Whisper."""
+    cache_dir = get_user_data_dir() / 'models'
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    
+    # Whisper usa XDG_CACHE_HOME en Linux y %USERPROFILE%/.cache en Windows
+    # Podemos forzar la ubicacion con una variable de entorno
+    os.environ['WHISPER_CACHE'] = str(cache_dir)
+    
+    # torch.hub tambien necesita configuracion
+    torch.hub.set_dir(str(cache_dir / 'torch'))
+    
+    print(f"[CONFIG] Cache de modelos: {cache_dir}")
+    return cache_dir
+
 # Configurar FFmpeg ANTES de que se importe pydub en cualquier modulo
 configure_ffmpeg()
+configure_whisper_cache()
 
 WHISPER_DEVICE = os.getenv("WHISPER_DEVICE", "auto")
 if WHISPER_DEVICE == "auto":
