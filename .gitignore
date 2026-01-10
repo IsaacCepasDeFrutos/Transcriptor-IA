@@ -150,6 +150,10 @@ Temporary Items
 # ================================
 # Proyecto específico - Transcriptor IA
 # ================================
+
+# FFmpeg binaries (se descargan automáticamente)
+ffmpeg/
+
 # Archivos de audio/video temporales o de prueba
 *.mp3
 *.mp4
@@ -160,29 +164,38 @@ Temporary Items
 *.webm
 *.mov
 *.avi
+*.mkv
+*.wmv
+*.flv
 
-# Transcripciones temporales
+# Transcripciones temporales (EXCEPTO los README)
 *.txt
+!README*.txt
 *.srt
 *.vtt
 transcripts/
 
-# Logs y caché
+# Logs de instalación y compilación
 *.log
 logs/
 cache/
+install.log
+uninstall.log
+compile.log
 
-# Archivos de configuración local
-config_local.yaml
-config_local.json
-.local.env
+# Archivos de configuración de usuario
+user_config.json
+
+# Archivos de test
+test_*.py
+!test_suite/
 
 # Bases de datos locales
 *.db
 *.sqlite
 *.sqlite3
 
-# Modelos descargados (si son grandes)
+# Modelos descargados de Whisper (se descargan automáticamente)
 models/
 *.bin
 *.pth
@@ -201,6 +214,21 @@ temp/
 *.temp
 *.tmp
 
-# Backups
+# Backups y archivos antiguos
 *.bak
 *.backup
+*_OLD.*
+*_old.*
+README_OLD.md
+README_PROYECTO.md
+README_COMPILACION.md
+
+# Accesos directos de Windows (generados automáticamente)
+*.lnk
+
+# Scripts deprecados
+*_deprecated.*
+compile_deprecated.ps1
+
+# Archivos del sistema
+.env
