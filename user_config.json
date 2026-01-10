@@ -1,6 +1,6 @@
 {
-  "model": "medium",
-  "format": "TXT",
+  "model": "small",
+  "format": "ODT",
   "style": "PLAIN",
   "fast_mode": false,
   "segment_videos": true

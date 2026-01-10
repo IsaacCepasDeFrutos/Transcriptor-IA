@@ -1,4 +1,6 @@
 # main.py
+# Importante: importar app_config PRIMERO para configurar FFmpeg
+import app_config
 from ui.main_tk import TranscriptorGUI
 import tkinter as tk
 
