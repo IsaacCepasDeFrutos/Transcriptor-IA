@@ -33,7 +33,7 @@ class ConfigDialog(tk.Toplevel):
         super().__init__(parent_app.root)
         self.parent_app = parent_app
         self.title("Configuración")
-        self.geometry("600x600")
+        self.geometry("600x750")
         self.resizable(False, False)
         self.configure(bg=COLORS['bg_main'])
         
@@ -43,6 +43,9 @@ class ConfigDialog(tk.Toplevel):
         self.style = initial_config.get('style', 'PLAIN')
         self.fast_mode = initial_config.get('fast_mode', False)
         self.segment_videos = initial_config.get('segment_videos', False)
+        self.language = initial_config.get('language', 'auto')
+        self.temperature = initial_config.get('temperature', 0.0)
+        self.beam_size = initial_config.get('beam_size', 5)
         
         # make modal relative to the main window
         self.transient(self.parent_app.root)
@@ -103,7 +106,47 @@ class ConfigDialog(tk.Toplevel):
         tk.Checkbutton(scroll_frame, text="Segmentar archivos (audio y vídeo)", variable=self.segment_videos_var,
                       font=('Segoe UI', 10), bg=COLORS['bg_main'], fg=COLORS['text_primary'],
                       selectcolor=COLORS['bg_main'], activebackground=COLORS['bg_main'],
-                      activeforeground=COLORS['accent'], relief='flat', bd=0).pack(anchor='w', pady=(0, 30))
+                      activeforeground=COLORS['accent'], relief='flat', bd=0).pack(anchor='w', pady=(0, 20))
+        
+        # Opciones avanzadas
+        tk.Label(scroll_frame, text="Opciones Avanzadas", font=('Segoe UI', 11, 'bold'),
+                bg=COLORS['bg_main'], fg=COLORS['accent']).pack(anchor='w', pady=(0, 12))
+        
+        # Idioma
+        tk.Label(scroll_frame, text="Idioma (auto = detección automática)", font=('Segoe UI', 10),
+                bg=COLORS['bg_main'], fg=COLORS['text_secondary']).pack(anchor='w', pady=(0, 4))
+        
+        self.language_var = tk.StringVar(value=self.language)
+        language_combo = ttk.Combobox(scroll_frame, textvariable=self.language_var,
+                                     values=["auto", "es", "en", "fr", "de", "it", "pt", "ru", "zh", "ja", "ko"],
+                                     state="readonly", font=('Segoe UI', 10), width=40)
+        language_combo.pack(fill='x', pady=(0, 12))
+        
+        # Temperatura
+        tk.Label(scroll_frame, text="Temperatura (0.0 = determinista, 1.0 = creativo)", font=('Segoe UI', 10),
+                bg=COLORS['bg_main'], fg=COLORS['text_secondary']).pack(anchor='w', pady=(0, 4))
+        
+        temp_frame = tk.Frame(scroll_frame, bg=COLORS['bg_main'])
+        temp_frame.pack(fill='x', pady=(0, 12))
+        
+        self.temperature_var = tk.DoubleVar(value=self.temperature)
+        temp_scale = tk.Scale(temp_frame, from_=0.0, to=1.0, resolution=0.1, orient='horizontal',
+                             variable=self.temperature_var, bg=COLORS['bg_main'], fg=COLORS['text_primary'],
+                             font=('Segoe UI', 9), length=450, sliderlength=30, troughcolor=COLORS['surface'])
+        temp_scale.pack(side='left', fill='x', expand=True)
+        
+        # Beam size
+        tk.Label(scroll_frame, text="Beam Size (1-10, mayor = más preciso pero lento)", font=('Segoe UI', 10),
+                bg=COLORS['bg_main'], fg=COLORS['text_secondary']).pack(anchor='w', pady=(0, 4))
+        
+        beam_frame = tk.Frame(scroll_frame, bg=COLORS['bg_main'])
+        beam_frame.pack(fill='x', pady=(0, 30))
+        
+        self.beam_size_var = tk.IntVar(value=self.beam_size)
+        beam_scale = tk.Scale(beam_frame, from_=1, to=10, resolution=1, orient='horizontal',
+                             variable=self.beam_size_var, bg=COLORS['bg_main'], fg=COLORS['text_primary'],
+                             font=('Segoe UI', 9), length=450, sliderlength=30, troughcolor=COLORS['surface'])
+        beam_scale.pack(side='left', fill='x', expand=True)
         
         # BUTTONS - Frame fijo al final
         btn_frame = tk.Frame(main, bg=COLORS['bg_main'])
@@ -139,7 +182,10 @@ class ConfigDialog(tk.Toplevel):
             'format': self.format_var.get(),
             'style': self.style_var.get(),
             'fast_mode': self.fast_var.get(),
-            'segment_videos': self.segment_videos_var.get()
+            'segment_videos': self.segment_videos_var.get(),
+            'language': self.language_var.get(),
+            'temperature': self.temperature_var.get(),
+            'beam_size': self.beam_size_var.get()
         }
         try:
             self.parent_app.config.update(cfg)
@@ -167,7 +213,10 @@ class TranscriptorGUI:
             'format': 'TXT',
             'style': 'PLAIN',
             'fast_mode': False,
-            'segment_videos': False
+            'segment_videos': False,
+            'language': 'auto',
+            'temperature': 0.0,
+            'beam_size': 5
         }
 
         # Ruta para persistir la configuración del usuario
@@ -182,6 +231,7 @@ class TranscriptorGUI:
         self.queue_items = {}  # {file_path: tree_id} para tracking en la tabla
         self.processing = False
         self.current_job = None
+        self.current_worker = None  # Mantener referencia al worker actual para cancelación
         
         # Extensiones de audio soportadas
         self.AUDIO_EXTENSIONS = {'.wav', '.mp3', '.mp4', '.mov', '.flac', '.ogg', '.m4a', '.aac', '.wma'}
@@ -342,7 +392,16 @@ class TranscriptorGUI:
             relief='flat', bd=0, cursor='hand2', padx=20, pady=8,
             activebackground='#1b5e20', activeforeground='white'
         )
-        self.transcribe_btn.pack()
+        self.transcribe_btn.pack(side='left', padx=(0, 8))
+        
+        self.cancel_btn = tk.Button(
+            right_btn, text="⏸  Cancelar", command=self.cancel_current,
+            bg='#ef5350', fg='white', font=('Segoe UI', 10, 'bold'),
+            relief='flat', bd=0, cursor='hand2', padx=20, pady=8,
+            activebackground='#e53935', activeforeground='white',
+            state='disabled'
+        )
+        self.cancel_btn.pack(side='left')
         
         # LOG SECTION
         log_frame = tk.Frame(main, bg=COLORS['bg_main'], height=80)
@@ -400,15 +459,24 @@ class TranscriptorGUI:
         
         path_obj = Path(path)
         added_count = 0
+        invalid_files = []
         
         # Si es un archivo
         if path_obj.is_file():
             if path_obj.suffix.lower() in self.AUDIO_EXTENSIONS:
-                if str(path_obj) not in self.queue:
-                    self.queue.append(str(path_obj))
-                    self._add_to_queue_table(str(path_obj))
-                    added_count = 1
-                    self.log(f"📄 Se agregó: {path_obj.name}")
+                # Validar archivo antes de agregar
+                from transcribe.worker import validate_audio_file
+                validation = validate_audio_file(path_obj)
+                if validation['valid']:
+                    if str(path_obj) not in self.queue:
+                        self.queue.append(str(path_obj))
+                        self._add_to_queue_table(str(path_obj))
+                        added_count = 1
+                        self.log(f"📄 Se agregó: {path_obj.name}")
+                else:
+                    messagebox.showerror("Archivo inválido", 
+                                       f"El archivo no pudo validarse:\n{validation['error']}")
+                    return
             else:
                 messagebox.showwarning("Advertencia", f"Archivo no soportado: {path_obj.suffix}")
                 return
@@ -419,19 +487,33 @@ class TranscriptorGUI:
             if not files:
                 messagebox.showinfo("Info", "No se encontraron archivos de audio/video en la carpeta.")
                 return
+            
+            # Validar cada archivo
+            from transcribe.worker import validate_audio_file
             nuevos = []
             for file_path in files:
-                if file_path not in self.queue:
-                    self.queue.append(file_path)
-                    self._add_to_queue_table(file_path)
-                    added_count += 1
-                    nuevos.append(file_path)
+                validation = validate_audio_file(file_path)
+                if validation['valid']:
+                    if file_path not in self.queue:
+                        self.queue.append(file_path)
+                        self._add_to_queue_table(file_path)
+                        added_count += 1
+                        nuevos.append(file_path)
+                else:
+                    invalid_files.append((Path(file_path).name, validation['error']))
+            
+            # Mostrar advertencia sobre archivos inválidos
+            if invalid_files:
+                invalid_list = "\n".join([f"- {name}: {error}" for name, error in invalid_files[:3]])
+                if len(invalid_files) > 3:
+                    invalid_list += f"\n... y {len(invalid_files) - 3} más"
+                messagebox.showwarning("Archivos inválidos omitidos", 
+                                     f"Los siguientes archivos no pudieron validarse:\n\n{invalid_list}")
+            
             if nuevos:
-                self.log(f"📂 Se agregaron {added_count} archivo(s) de la carpeta:")
-                for f in nuevos:
-                    self.log(f"   - {Path(f).name}")
+                self.log(f"📂 Se agregaron {added_count} archivo(s) válido(s) de la carpeta")
             else:
-                self.log("ℹ️ Todos los archivos de la carpeta ya estaban en la cola.")
+                self.log("ℹ️ Todos los archivos de la carpeta ya estaban en la cola o son inválidos.")
         
         else:
             messagebox.showwarning("Advertencia", "La ruta no existe o no es válida.")
@@ -440,7 +522,7 @@ class TranscriptorGUI:
         if added_count > 0:
             self.folder_entry.delete(0, tk.END)
             self._update_queue_label()
-        else:
+        elif not invalid_files:
             messagebox.showinfo("Info", "Los archivos seleccionados ya estaban en la cola.")
     
     def _add_to_queue_table(self, file_path):
@@ -540,65 +622,108 @@ class TranscriptorGUI:
                 payload = event.payload or {}
                 jid = payload.get('job_id')
                 file_path = payload.get('file_path')
-                fname = payload.get('file_name')
-                progress = payload.get('progress', 0.0)
-                status = payload.get('status', '')
-                eta = payload.get('eta', None)
-                file_duration = payload.get('file_duration', None)
+                
+                # Solo procesar si es del worker actual (evitar actualizaciones de workers cancelados)
+                should_process = False
+                if self.current_worker and self.current_worker.job:
+                    current_file = str(self.current_worker.job.file_path).lower()
+                    event_file = str(Path(file_path)).lower() if file_path else None
+                    should_process = (event_file == current_file)
+                
+                if should_process:
+                    fname = payload.get('file_name')
+                    progress = payload.get('progress', 0.0)
+                    status = payload.get('status', '')
+                    eta = payload.get('eta', None)
+                    file_duration = payload.get('file_duration', None)
 
-                # Normalizar ruta para sincronizar con la cola
-                tree_id = str(Path(file_path)).lower() if file_path else jid
+                    # Normalizar ruta para sincronizar con la cola
+                    tree_id = str(Path(file_path)).lower() if file_path else jid
 
-                # Si no tenemos duration desde el evento, intentar leer de metadata en queue_items
-                if not file_duration and tree_id in self.queue_items:
-                    entry = self.queue_items.get(tree_id)
-                    if isinstance(entry, dict):
-                        file_duration = entry.get('duration')
+                    # Si no tenemos duration desde el evento, intentar leer de metadata en queue_items
+                    if not file_duration and tree_id in self.queue_items:
+                        entry = self.queue_items.get(tree_id)
+                        if isinstance(entry, dict):
+                            file_duration = entry.get('duration')
 
-                # Insertar o actualizar fila con la columna de duración
-                if not self.jobs_tree.exists(tree_id):
-                    self.jobs_tree.insert('', 'end', iid=tree_id, values=(
-                        fname, self._format_duration(file_duration), f"{progress*100:.0f}%", status, self._format_eta(eta)
-                    ))
-                    # guardar metadata si no existía
-                    if tree_id not in self.queue_items:
-                        self.queue_items[tree_id] = {'tree_id': tree_id, 'duration': file_duration}
-                else:
-                    self.jobs_tree.item(tree_id, values=(
-                        fname, self._format_duration(file_duration), f"{progress*100:.0f}%", status, self._format_eta(eta)
-                    ))
-                # Actualizar ETA de la cola incluyendo el archivo en curso
-                try:
-                    multiplier = 1.1
-                    overhead_per_file = 8
-                    queued_sec = 0
-                    for p in self.queue:
-                        n = str(Path(p)).lower()
-                        e = self.queue_items.get(n)
-                        dur = None
-                        if isinstance(e, dict):
-                            dur = e.get('duration')
-                        if not dur:
-                            dur = 0
-                        queued_sec += dur * multiplier + overhead_per_file
-                    current_eta = eta if eta and eta > 0 else 0
-                    total_eta = current_eta + queued_sec
-                    self.queue_eta_label.config(text=f"ETA cola: {self._format_eta(total_eta)}")
-                except Exception:
-                    pass
+                    # Insertar o actualizar fila con la columna de duración
+                    if not self.jobs_tree.exists(tree_id):
+                        self.jobs_tree.insert('', 'end', iid=tree_id, values=(
+                            fname, self._format_duration(file_duration), f"{progress*100:.0f}%", status, self._format_eta(eta)
+                        ))
+                        # guardar metadata si no existía
+                        if tree_id not in self.queue_items:
+                            self.queue_items[tree_id] = {'tree_id': tree_id, 'duration': file_duration}
+                    else:
+                        self.jobs_tree.item(tree_id, values=(
+                            fname, self._format_duration(file_duration), f"{progress*100:.0f}%", status, self._format_eta(eta)
+                        ))
+                    # Actualizar ETA de la cola incluyendo el archivo en curso
+                    try:
+                        multiplier = 1.1
+                        overhead_per_file = 8
+                        queued_sec = 0
+                        for p in self.queue:
+                            n = str(Path(p)).lower()
+                            e = self.queue_items.get(n)
+                            dur = None
+                            if isinstance(e, dict):
+                                dur = e.get('duration')
+                            if not dur:
+                                dur = 0
+                            queued_sec += dur * multiplier + overhead_per_file
+                        current_eta = eta if eta and eta > 0 else 0
+                        total_eta = current_eta + queued_sec
+                        self.queue_eta_label.config(text=f"ETA cola: {self._format_eta(total_eta)}")
+                    except Exception:
+                        pass
             elif event.type == EventType.ERROR:
-                messagebox.showerror("Error", event.payload)
-                self.log(f"❌ {event.payload}")
+                error_msg = event.payload
+                # Solo procesar si NO hay un worker actual o si es del worker que está corriendo
+                # Esto evita que eventos de workers cancelados afecten al worker nuevo
+                if not self.current_worker:
+                    self.log(f"❌ Error de worker anterior (ignorado): {error_msg}")
+                else:
+                    # Mostrar error específico al usuario
+                    if "no encontrado" in error_msg.lower():
+                        messagebox.showerror("Archivo no encontrado", error_msg)
+                    elif "permisos" in error_msg.lower() or "permission" in error_msg.lower():
+                        messagebox.showerror("Error de permisos", error_msg)
+                    elif "inválido" in error_msg.lower() or "invalid" in error_msg.lower():
+                        messagebox.showerror("Archivo inválido", error_msg)
+                    elif "cancelad" in error_msg.lower():
+                        # No mostrar diálogo para cancelaciones intencionales
+                        self.log(f"⚠️ {error_msg}")
+                    else:
+                        messagebox.showerror("Error", error_msg)
+                        self.log(f"❌ {error_msg}")
+                    
+                    # Marcar como error en la tabla
+                    if self.current_worker.job:
+                        file_path = str(self.current_worker.job.file_path)
+                        tree_id = str(Path(file_path)).lower()
+                        if self.jobs_tree.exists(tree_id):
+                            self.jobs_tree.item(tree_id, values=(
+                                Path(file_path).name, "-", "0%", "Error", "-"
+                            ))
+                    # Continuar con siguiente archivo
+                    self.current_worker = None
+                    self.root.after(500, self._process_queue)
             elif event.type == EventType.DONE:
-                job = event.payload
-                try:
-                    self.progress_var.set(100)
-                    self.progress_label.config(text="100%")
-                except Exception:
-                    pass
-                self.log(f"✅ {Path(job.get_output_path()).name}")
-                # Procesar siguiente archivo en la cola
-                self.root.after(500, self._process_queue)
+                # Solo procesar si hay un worker actual
+                # Esto evita que eventos de workers cancelados afecten al worker nuevo
+                if self.current_worker:
+                    job = event.payload
+                    try:
+                        self.progress_var.set(100)
+                        self.progress_label.config(text="100%")
+                    except Exception:
+                        pass
+                    self.log(f"✅ {Path(job.get_output_path()).name}")
+                    # Limpiar worker actual
+                    self.current_worker = None
+                    # Procesar siguiente archivo en la cola
+                    self.root.after(500, self._process_queue)
             event = self.event_bus.poll()
         self.root.after(200, self._poll_events)
 
@@ -660,8 +785,31 @@ class TranscriptorGUI:
         
         self.processing = True
         self.transcribe_btn.config(state='disabled')
+        self.cancel_btn.config(state='normal')
         self.log(f"🚀 Iniciando transcripción de {len(self.queue)} archivo(s)")
         self._process_queue()
+    
+    def cancel_current(self):
+        """Cancela la transcripción actual."""
+        if not self.processing or not self.current_worker:
+            messagebox.showinfo("Info", "No hay ninguna transcripción en progreso.")
+            return
+        
+        if messagebox.askyesno("Confirmar cancelación", "¿Deseas cancelar la transcripción actual?"):
+            self.log("⚠️ Cancelando transcripción actual...")
+            self.current_worker.cancel()
+            # Marcar archivo como cancelado en la tabla
+            if self.current_worker.job:
+                file_path = str(self.current_worker.job.file_path)
+                tree_id = str(Path(file_path)).lower()
+                if self.jobs_tree.exists(tree_id):
+                    self.jobs_tree.item(tree_id, values=(
+                        Path(file_path).name, "-", "0%", "Cancelado", "-"
+                    ))
+            # Limpiar worker actual para que sus eventos futuros sean ignorados
+            self.current_worker = None
+            # Continuar con el siguiente en la cola
+            self.root.after(500, self._process_queue)
 
     def _process_queue(self):
         """Procesa el siguiente archivo de la cola."""
@@ -669,7 +817,9 @@ class TranscriptorGUI:
             if not self.queue and self.processing:
                 self.log("✨ Cola completada")
                 self.processing = False
+                self.current_worker = None
                 self.transcribe_btn.config(state='normal')
+                self.cancel_btn.config(state='disabled')
             return
         
         file_path = self.queue.pop(0)
@@ -720,18 +870,29 @@ class TranscriptorGUI:
                 segments = [None]
 
             job = TranscriptionJob(file_path, self.config['model'], WHISPER_DEVICE, segments)
+            
+            # Crear settings con todas las opciones nuevas
+            language = self.config.get('language', 'auto')
+            if language == 'auto':
+                language = None  # None indica auto-detección en Whisper
+            
             settings = TranscriptionSettings(
                 output_format=OutputFormat[self.config['format']],
-                style=TranscriptStyle[self.config['style']]
+                style=TranscriptStyle[self.config['style']],
+                language=language,
+                temperature=self.config.get('temperature', 0.0),
+                beam_size=self.config.get('beam_size', 5)
             )
             job.settings = settings
 
             worker = TranscriptionWorker(job, self.event_bus)
+            self.current_worker = worker  # Guardar referencia para cancelación
             worker.start()
             
             self.log(f"📁 Procesando: {Path(file_path).name}")
         except Exception as e:
             self.log(f"❌ Error: {str(e)}")
+            self.current_worker = None
             self.root.after(500, self._process_queue)
 
 
