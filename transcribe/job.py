@@ -4,12 +4,15 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 import uuid
 import time
+import json
+from datetime import datetime
 
 class JobStatus(Enum):
     CREATED = auto()
     RUNNING = auto()
     DONE = auto()
     ERROR = auto()
+    PAUSED = auto()
 
 class TranscriptionJob:
     """
@@ -42,6 +45,11 @@ class TranscriptionJob:
         self.start_time: Optional[float] = None
         self.status_message: str = "Creado"
         self.eta_seconds: Optional[float] = None
+
+        # Checkpoint (reanudación persistente entre sesiones)
+        self.start_segment_idx: int = 0
+        self.all_whisper_segments: List[dict] = []
+        self.checkpoint_settings: Optional[dict] = None
 
     # -----------------------
     # Métodos de estado
@@ -102,3 +110,77 @@ class TranscriptionJob:
     def get_output_path(self) -> Path:
         # Si se guardó con otro formato, devolver esa ruta; si no, usar .txt por defecto
         return self.output_path if self.output_path is not None else self.file_path.with_suffix(".txt")
+
+    # -----------------------
+    # Checkpoint (reanudación persistente)
+    # -----------------------
+
+    @property
+    def checkpoint_path(self) -> Path:
+        """Ruta del archivo de checkpoint, junto al archivo de audio."""
+        return self.file_path.with_name(self.file_path.name + '.ckpt.json')
+
+    def save_checkpoint(self, settings_dict: dict = None) -> None:
+        """Guarda el progreso parcial a disco. Se llama tras cada segmento completado."""
+        try:
+            data = {
+                'version': 1,
+                'file_path': str(self.file_path),
+                'model_name': self.model_name,
+                'device': self.device,
+                'segments': [list(s) if s is not None else None for s in self.segments],
+                'start_segment_idx': self.start_segment_idx,
+                'results': {str(i): r for i, r in enumerate(self.results) if r},
+                'all_whisper_segments': self.all_whisper_segments,
+                'settings': settings_dict or {},
+                'saved_at': datetime.now().isoformat(),
+            }
+            self.checkpoint_path.write_text(
+                json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8'
+            )
+        except Exception:
+            pass  # El checkpoint es best-effort; nunca bloquear la transcripción
+
+    def delete_checkpoint(self) -> None:
+        """Elimina el archivo de checkpoint tras completar exitosamente."""
+        try:
+            cp = self.checkpoint_path
+            if cp.exists():
+                cp.unlink()
+        except Exception:
+            pass
+
+    @classmethod
+    def from_checkpoint(cls, checkpoint_path) -> 'TranscriptionJob':
+        """Crea un TranscriptionJob restaurado desde un checkpoint en disco."""
+        data = json.loads(Path(checkpoint_path).read_text(encoding='utf-8'))
+        if data.get('version', 0) != 1:
+            raise ValueError(f"Versión de checkpoint no soportada: {data.get('version')}")
+        raw_segs = data['segments']
+        segments = [tuple(s) if s is not None else None for s in raw_segs]
+        job = cls(
+            file_path=data['file_path'],
+            model_name=data['model_name'],
+            device=data['device'],
+            segments=segments,
+        )
+        # Restaurar resultados parciales de segmentos ya completados
+        for idx_str, text in data.get('results', {}).items():
+            idx = int(idx_str)
+            if 0 <= idx < len(job.results):
+                job.results[idx] = text
+        job.start_segment_idx = data.get('start_segment_idx', 0)
+        job.all_whisper_segments = data.get('all_whisper_segments', [])
+        job.checkpoint_settings = data.get('settings', {})
+        return job
+
+    @staticmethod
+    def get_checkpoint_path(file_path) -> Path:
+        """Retorna la ruta del checkpoint para un archivo de audio dado."""
+        p = Path(file_path)
+        return p.with_name(p.name + '.ckpt.json')
+
+    @staticmethod
+    def has_checkpoint(file_path) -> bool:
+        """Retorna True si existe un checkpoint reanudable para el archivo dado."""
+        return TranscriptionJob.get_checkpoint_path(file_path).exists()

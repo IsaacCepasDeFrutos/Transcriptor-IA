@@ -5,6 +5,8 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import threading
 import json
+import subprocess
+import sys
 
 from transcribe.settings import TranscriptionSettings, OutputFormat, TranscriptStyle
 from transcribe.job import TranscriptionJob
@@ -359,7 +361,10 @@ class TranscriptorGUI:
         self.jobs_tree.configure(yscroll=scrollbar.set)
         self.jobs_tree.pack(side='left', fill='both', expand=True)
         scrollbar.pack(side='right', fill='y')
-        
+
+        # Menú contextual con clic derecho en la tabla
+        self.jobs_tree.bind('<Button-3>', self._on_tree_right_click)
+
         # PROGRESS & BUTTON CARD
         progress_card = tk.Frame(content, bg=COLORS['bg_card'], relief='flat')
         progress_card.pack(fill='x')
@@ -388,7 +393,7 @@ class TranscriptorGUI:
         
         right_btn = tk.Frame(progress_inner, bg=COLORS['bg_card'])
         right_btn.pack(side='right')
-        
+
         self.transcribe_btn = tk.Button(
             right_btn, text="▶  Iniciar Cola", command=self.start_queue,
             bg=COLORS['success'], fg='white', font=('Segoe UI', 10, 'bold'),
@@ -396,9 +401,18 @@ class TranscriptorGUI:
             activebackground='#1b5e20', activeforeground='white'
         )
         self.transcribe_btn.pack(side='left', padx=(0, 8))
-        
+
+        self.pause_btn = tk.Button(
+            right_btn, text="⏸  Pausar", command=self._pause_current,
+            bg='#f57c00', fg='white', font=('Segoe UI', 10, 'bold'),
+            relief='flat', bd=0, cursor='hand2', padx=20, pady=8,
+            activebackground='#e65100', activeforeground='white',
+            state='disabled'
+        )
+        self.pause_btn.pack(side='left', padx=(0, 8))
+
         self.cancel_btn = tk.Button(
-            right_btn, text="⏸  Cancelar", command=self.cancel_current,
+            right_btn, text="⏹  Cancelar", command=self.cancel_current,
             bg='#ef5350', fg='white', font=('Segoe UI', 10, 'bold'),
             relief='flat', bd=0, cursor='hand2', padx=20, pady=8,
             activebackground='#e53935', activeforeground='white',
@@ -539,11 +553,31 @@ class TranscriptorGUI:
         tree_id = normalized_path
 
         if not self.jobs_tree.exists(tree_id):
+            # Detectar si hay un checkpoint (transcripción interrumpida, se puede reanudar)
+            _initial_status = 'En cola'
+            _initial_pct = '0%'
+            if TranscriptionJob.has_checkpoint(file_path):
+                try:
+                    _ckpt = TranscriptionJob.from_checkpoint(
+                        TranscriptionJob.get_checkpoint_path(file_path)
+                    )
+                    _n_done = _ckpt.start_segment_idx
+                    _n_total = max(len(_ckpt.segments), 1)
+                    _initial_pct = f'{int(_n_done / _n_total * 100)}%'
+                    _initial_status = '↩ Reanudar'
+                except Exception:
+                    pass
             self.jobs_tree.insert('', 'end', iid=tree_id, values=(
-                file_name, self._format_duration(duration), "0%", "En cola", "-"
+                file_name, self._format_duration(duration), _initial_pct, _initial_status, "-"
             ))
             # Guardar metadata para este item
-            self.queue_items[normalized_path] = {'tree_id': tree_id, 'duration': duration}
+            self.queue_items[normalized_path] = {
+                'tree_id': tree_id,
+                'duration': duration,
+                'state': 'queued',
+                'output_path': None,
+                'file_path': file_path,
+            }
 
     def _update_queue_label(self):
         self.queue_label.config(text=f"Cola: {len(self.queue)} archivo(s)")
@@ -703,12 +737,15 @@ class TranscriptorGUI:
                     if self.current_worker.job:
                         file_path = str(self.current_worker.job.file_path)
                         tree_id = str(Path(file_path)).lower()
+                        if tree_id in self.queue_items:
+                            self.queue_items[tree_id]['state'] = 'error'
                         if self.jobs_tree.exists(tree_id):
                             self.jobs_tree.item(tree_id, values=(
                                 Path(file_path).name, "-", "0%", "Error", "-"
                             ))
                     # Continuar con siguiente archivo
                     self.current_worker = None
+                    self._update_pause_btn()
                     self.root.after(500, self._process_queue)
             elif event.type == EventType.DONE:
                 # Solo procesar si hay un worker actual
@@ -720,9 +757,19 @@ class TranscriptorGUI:
                         self.progress_label.config(text="100%")
                     except Exception:
                         pass
+                    # Guardar output_path y marcar estado 'done'
+                    try:
+                        out_path = job.get_output_path()
+                        file_key = str(job.file_path).lower()
+                        if file_key in self.queue_items:
+                            self.queue_items[file_key]['state'] = 'done'
+                            self.queue_items[file_key]['output_path'] = str(out_path)
+                    except Exception:
+                        pass
                     self.log(f"✅ {Path(job.get_output_path()).name}")
                     # Limpiar worker actual
                     self.current_worker = None
+                    self._update_pause_btn()
                     # Procesar siguiente archivo en la cola
                     self.root.after(500, self._process_queue)
             event = self.event_bus.poll()
@@ -788,32 +835,36 @@ class TranscriptorGUI:
         
         self.processing = True
         self.transcribe_btn.config(state='disabled')
+        self.pause_btn.config(state='normal')
         self.cancel_btn.config(state='normal')
         logger.info(f"[GUI] Iniciando cola: {len(self.queue)} archivo(s) | modelo={self.config['model']} | device={WHISPER_DEVICE} | formato={self.config['format']} | lang={self.config.get('language','auto')}")
         self.log(f"🚀 Iniciando transcripción de {len(self.queue)} archivo(s) | modelo={self.config['model']} | device={WHISPER_DEVICE} | formato={self.config['format']}")
         self._process_queue()
     
     def cancel_current(self):
-        """Cancela la transcripción actual."""
+        """Cancela la transcripción actual (con diálogo de confirmación)."""
         if not self.processing or not self.current_worker:
             messagebox.showinfo("Info", "No hay ninguna transcripción en progreso.")
             return
-        
+
         if messagebox.askyesno("Confirmar cancelación", "¿Deseas cancelar la transcripción actual?"):
             logger.info(f"[GUI] Cancelación solicitada por usuario: {self.current_worker.job.file_path.name if self.current_worker and self.current_worker.job else 'desconocido'}")
             self.log("⚠️ Cancelando transcripción actual...")
             self.current_worker.cancel()
-            # Marcar archivo como cancelado en la tabla
             if self.current_worker.job:
                 file_path = str(self.current_worker.job.file_path)
                 tree_id = str(Path(file_path)).lower()
+                if tree_id in self.queue_items:
+                    self.queue_items[tree_id]['state'] = 'cancelled'
+                    dur = self.queue_items[tree_id].get('duration')
+                else:
+                    dur = None
                 if self.jobs_tree.exists(tree_id):
                     self.jobs_tree.item(tree_id, values=(
-                        Path(file_path).name, "-", "0%", "Cancelado", "-"
+                        Path(file_path).name, self._format_duration(dur), "0%", "Cancelado", "-"
                     ))
-            # Limpiar worker actual para que sus eventos futuros sean ignorados
             self.current_worker = None
-            # Continuar con el siguiente en la cola
+            self._update_pause_btn()
             self.root.after(500, self._process_queue)
 
     def _process_queue(self):
@@ -824,6 +875,7 @@ class TranscriptorGUI:
                 self.processing = False
                 self.current_worker = None
                 self.transcribe_btn.config(state='normal')
+                self.pause_btn.config(state='disabled', text='⏸  Pausar')
                 self.cancel_btn.config(state='disabled')
             return
         
@@ -836,6 +888,8 @@ class TranscriptorGUI:
             entry = self.queue_items.get(normalized_path)
             tree_id = entry['tree_id'] if isinstance(entry, dict) else entry
             duration = entry.get('duration') if isinstance(entry, dict) else None
+            if isinstance(entry, dict):
+                entry['state'] = 'processing'
             self.jobs_tree.item(tree_id, values=(
                 Path(file_path).name, self._format_duration(duration), "0%", "Cargando modelo...", "-"
             ))
@@ -874,22 +928,46 @@ class TranscriptorGUI:
             except Exception:
                 segments = [None]
 
-            job = TranscriptionJob(file_path, self.config['model'], WHISPER_DEVICE, segments)
-            
-            # Crear settings con todas las opciones nuevas
-            language = self.config.get('language', 'auto')
-            if language == 'auto':
-                language = None  # None indica auto-detección en Whisper
-            
-            settings = TranscriptionSettings(
-                output_format=OutputFormat[self.config['format']],
-                style=TranscriptStyle[self.config['style']],
-                language=language,
-                temperature=self.config.get('temperature', 0.0),
-                beam_size=self.config.get('beam_size', 5)
-            )
-            job.settings = settings
-            logger.info(f"[GUI] Job creado: modelo={job.model_name}, device={job.device}, segmentos={len(job.segments)}, formato={settings.output_format.name}, lang={language or 'auto'}, temp={settings.temperature}, beam={settings.beam_size}")
+            # ── CHECKPOINT: intentar reanudar transcripción previa ────────────────
+            job = None
+            _ckpt_path = TranscriptionJob.get_checkpoint_path(file_path)
+            if _ckpt_path.exists():
+                try:
+                    job = TranscriptionJob.from_checkpoint(_ckpt_path)
+                    _cs = job.checkpoint_settings or {}
+                    _lang = _cs.get('language', self.config.get('language', 'auto'))
+                    if _lang == 'auto':
+                        _lang = None
+                    job.settings = TranscriptionSettings(
+                        output_format=OutputFormat[_cs.get('output_format', self.config['format'])],
+                        style=TranscriptStyle[_cs.get('style', self.config['style'])],
+                        language=_lang,
+                        temperature=_cs.get('temperature', self.config.get('temperature', 0.0)),
+                        beam_size=_cs.get('beam_size', self.config.get('beam_size', 5)),
+                    )
+                    _n_done = job.start_segment_idx
+                    _n_total = len(job.segments)
+                    self.log(f"↩ Reanudando '{Path(file_path).name}' desde segmento {_n_done}/{_n_total}")
+                    logger.info(f"[GUI] Checkpoint restaurado: {_ckpt_path}, seg {_n_done}/{_n_total}")
+                except Exception as _ckpt_err:
+                    logger.warning(f"[GUI] Checkpoint inválido, iniciando desde cero: {_ckpt_err}")
+                    job = None
+            # ─────────────────────────────────────────────────────────────────────
+            if job is None:
+                # Trabajo nuevo (sin checkpoint o checkpoint inválido)
+                language = self.config.get('language', 'auto')
+                if language == 'auto':
+                    language = None  # None = auto-detección en Whisper
+                settings = TranscriptionSettings(
+                    output_format=OutputFormat[self.config['format']],
+                    style=TranscriptStyle[self.config['style']],
+                    language=language,
+                    temperature=self.config.get('temperature', 0.0),
+                    beam_size=self.config.get('beam_size', 5)
+                )
+                job = TranscriptionJob(file_path, self.config['model'], WHISPER_DEVICE, segments)
+                job.settings = settings
+            logger.info(f"[GUI] Job listo: modelo={job.model_name}, device={job.device}, segs={len(job.segments)}, formato={job.settings.output_format.name}, lang={job.settings.language or 'auto'}, temp={job.settings.temperature}, beam={job.settings.beam_size}, start_idx={job.start_segment_idx}")
 
             worker = TranscriptionWorker(job, self.event_bus)
             self.current_worker = worker  # Guardar referencia para cancelación
@@ -899,6 +977,181 @@ class TranscriptorGUI:
             self.log(f"❌ Error al iniciar: {str(e)}")
             self.current_worker = None
             self.root.after(500, self._process_queue)
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # CONTROLES POR TRANSCRIPCIÓN: Pausar / Reanudar / Cancelar / Eliminar / Carpeta
+    # ─────────────────────────────────────────────────────────────────────────
+
+    def _update_pause_btn(self):
+        """Sincroniza el botón Pausar/Reanudar con el estado real del worker."""
+        if not self.processing or not self.current_worker:
+            self.pause_btn.config(state='disabled', text='⏸  Pausar',
+                                  command=self._pause_current, bg='#f57c00')
+        elif self.current_worker.is_paused():
+            self.pause_btn.config(state='normal', text='▶  Reanudar',
+                                  command=self._resume_current, bg=COLORS['accent_light'])
+        else:
+            self.pause_btn.config(state='normal', text='⏸  Pausar',
+                                  command=self._pause_current, bg='#f57c00')
+
+    def _pause_current(self):
+        """Pausa la transcripción activa."""
+        if not self.processing or not self.current_worker:
+            return
+        self.current_worker.pause()
+        tree_id = str(self.current_worker.job.file_path).lower() if self.current_worker.job else None
+        if tree_id and tree_id in self.queue_items:
+            self.queue_items[tree_id]['state'] = 'paused'
+        if tree_id and self.jobs_tree.exists(tree_id):
+            vals = self.jobs_tree.item(tree_id, 'values')
+            self.jobs_tree.item(tree_id, values=(vals[0], vals[1], vals[2], '⏸ Pausado', vals[4]))
+        self.pause_btn.config(text='▶  Reanudar', command=self._resume_current,
+                              bg=COLORS['accent_light'])
+        self.log("⏸ Transcripción pausada")
+        logger.info(f"[GUI] Pausado: {self.current_worker.job.file_path.name if self.current_worker.job else '?'}")
+
+    def _resume_current(self):
+        """Reanuda la transcripción pausada."""
+        if not self.processing or not self.current_worker:
+            return
+        self.current_worker.resume()
+        tree_id = str(self.current_worker.job.file_path).lower() if self.current_worker.job else None
+        if tree_id and tree_id in self.queue_items:
+            self.queue_items[tree_id]['state'] = 'processing'
+        if tree_id and self.jobs_tree.exists(tree_id):
+            vals = self.jobs_tree.item(tree_id, 'values')
+            self.jobs_tree.item(tree_id, values=(vals[0], vals[1], vals[2], 'Transcribiendo...', vals[4]))
+        self.pause_btn.config(text='⏸  Pausar', command=self._pause_current, bg='#f57c00')
+        self.log("▶ Transcripción reanudada")
+        logger.info(f"[GUI] Reanudado: {self.current_worker.job.file_path.name if self.current_worker.job else '?'}")
+
+    def _cancel_item(self, tree_id):
+        """Cancela el item activo desde el menú contextual (sin diálogo)."""
+        if not self.current_worker or not self.current_worker.job:
+            return
+        current_tid = str(self.current_worker.job.file_path).lower()
+        if current_tid != tree_id:
+            return
+        self.log("⚠️ Cancelando transcripción (menú contextual)...")
+        logger.info(f"[GUI] Cancelación por menú contextual: {tree_id}")
+        self.current_worker.cancel()
+        if tree_id in self.queue_items:
+            self.queue_items[tree_id]['state'] = 'cancelled'
+            dur = self.queue_items[tree_id].get('duration')
+        else:
+            dur = None
+        if self.jobs_tree.exists(tree_id):
+            fname = Path(self.current_worker.job.file_path).name
+            self.jobs_tree.item(tree_id, values=(fname, self._format_duration(dur), "0%", "Cancelado", "-"))
+        self.current_worker = None
+        self._update_pause_btn()
+        self.root.after(500, self._process_queue)
+
+    def _move_to_front(self, tree_id, file_path):
+        """Mueve un item en espera al principio de la cola (se procesará el siguiente)."""
+        if file_path not in self.queue:
+            return
+        self.queue.remove(file_path)
+        self.queue.insert(0, file_path)
+        # Reordenar también en la tabla Treeview: mover la fila al principio
+        try:
+            self.jobs_tree.move(tree_id, '', 0)
+        except Exception:
+            pass
+        name = Path(file_path).name
+        self.log(f"⬆ Movido al inicio de la cola: {name}")
+        logger.info(f"[GUI] Movido al inicio: {tree_id}")
+
+    def _remove_from_queue(self, tree_id, file_path):
+        """Elimina un item en espera ('En cola') sin haberlo iniciado."""
+        if file_path and file_path in self.queue:
+            self.queue.remove(file_path)
+        if self.jobs_tree.exists(tree_id):
+            self.jobs_tree.delete(tree_id)
+        if tree_id in self.queue_items:
+            del self.queue_items[tree_id]
+        self._update_queue_label()
+        name = Path(file_path).name if file_path else tree_id
+        self.log(f"🗑 Eliminado de la cola: {name}")
+        logger.info(f"[GUI] Eliminado de la cola: {tree_id}")
+
+    def _open_folder(self, path_str):
+        """Abre el explorador en la carpeta que contiene el archivo indicado."""
+        try:
+            p = Path(path_str)
+            if sys.platform == 'win32':
+                if p.exists():
+                    subprocess.Popen(['explorer', '/select,', str(p)])
+                else:
+                    subprocess.Popen(['explorer', str(p.parent)])
+            elif sys.platform == 'darwin':
+                subprocess.Popen(['open', str(p.parent)])
+            else:
+                subprocess.Popen(['xdg-open', str(p.parent)])
+            logger.info(f"[GUI] Abriendo carpeta: {p.parent}")
+        except Exception as e:
+            logger.warning(f"[GUI] No se pudo abrir carpeta: {e}")
+            messagebox.showwarning("Aviso", f"No se pudo abrir la carpeta:\n{e}")
+
+    def _on_tree_right_click(self, event):
+        """Menú contextual al hacer clic derecho en un item de la tabla."""
+        row_id = self.jobs_tree.identify_row(event.y)
+        if not row_id:
+            return
+        self.jobs_tree.selection_set(row_id)
+
+        entry = self.queue_items.get(row_id, {})
+        if not isinstance(entry, dict):
+            entry = {}
+        state = entry.get('state', 'queued')
+        output_path = entry.get('output_path')
+        file_path = entry.get('file_path')
+
+        is_current = (
+            self.current_worker is not None
+            and self.current_worker.job is not None
+            and str(self.current_worker.job.file_path).lower() == row_id
+        )
+
+        menu = tk.Menu(self.root, tearoff=0)
+        has_items = False
+
+        # Acciones según estado del item
+        if is_current and state == 'processing':
+            menu.add_command(label="⏸  Pausar", command=self._pause_current)
+            menu.add_command(label="⏹  Cancelar", command=lambda: self._cancel_item(row_id))
+            has_items = True
+        elif is_current and state == 'paused':
+            menu.add_command(label="▶  Reanudar", command=self._resume_current)
+            menu.add_command(label="⏹  Cancelar", command=lambda: self._cancel_item(row_id))
+            has_items = True
+        elif state == 'queued':
+            fp = file_path or row_id
+            # Solo mostrar "Mover al inicio" si no es ya el primero de la cola
+            _queue_pos = self.queue.index(fp) if fp and fp in self.queue else -1
+            if _queue_pos > 0:
+                menu.add_command(label="⬆  Mover al inicio de la cola",
+                                 command=lambda: self._move_to_front(row_id, fp))
+            menu.add_command(label="🗑  Eliminar de la cola",
+                             command=lambda: self._remove_from_queue(row_id, fp))
+            has_items = True
+
+        # Abrir carpeta: resultado si terminó, origen en cualquier otro caso
+        folder_src = output_path if (state == 'done' and output_path) else file_path
+        if folder_src:
+            if has_items:
+                menu.add_separator()
+            label = ("📂  Abrir carpeta del resultado"
+                     if (state == 'done' and output_path)
+                     else "📂  Abrir carpeta del archivo")
+            menu.add_command(label=label, command=lambda p=folder_src: self._open_folder(p))
+            has_items = True
+
+        if has_items:
+            try:
+                menu.tk_popup(event.x_root, event.y_root)
+            finally:
+                menu.grab_release()
 
 
 if __name__ == "__main__":

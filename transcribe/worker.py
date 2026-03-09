@@ -100,16 +100,40 @@ class TranscriptionWorker(threading.Thread):
         self.job = job
         self.event_bus = event_bus
         self._cancel_flag = threading.Event()
+        self._pause_event = threading.Event()
+        self._pause_event.set()  # set = corriendo, clear = pausado
         self.worker_id = id(self)  # ID único para este worker
-        
+
     def cancel(self):
         """Solicita la cancelación de esta tarea."""
         logger.info(f"Cancelación solicitada para: {self.job.file_path}")
         self._cancel_flag.set()
-        
+        self._pause_event.set()  # desbloquear si estaba pausado
+
     def is_cancelled(self):
         """Verifica si se solicitó cancelación."""
         return self._cancel_flag.is_set()
+
+    def pause(self):
+        """Pausa el worker en el próximo punto de control entre segmentos."""
+        logger.info(f"Pausa solicitada para: {self.job.file_path}")
+        self._pause_event.clear()
+
+    def resume(self):
+        """Reanuda el worker si estaba pausado."""
+        logger.info(f"Reanudación solicitada para: {self.job.file_path}")
+        self._pause_event.set()
+
+    def is_paused(self):
+        """Retorna True si el worker está actualmente pausado."""
+        return not self._pause_event.is_set()
+
+    def _check_pause(self):
+        """Bloquea mientras está pausado. Retorna False si se canceló durante la pausa."""
+        while not self._pause_event.wait(timeout=0.3):
+            if self.is_cancelled():
+                return False
+        return not self.is_cancelled()
 
     def run(self):
         job_start_time = time.time()
@@ -234,23 +258,48 @@ class TranscriptionWorker(threading.Thread):
                 pass
             self.event_bus.emit(EventType.PROGRESS, min(cumulative, 1.0))
 
-            results = []
-            all_whisper_segments = []  # Guardar todos los segmentos de Whisper para timestamps reales
+            # Inicializar resultados y estado desde checkpoint (o desde cero)
+            start_idx = self.job.start_segment_idx
+            results = list(self.job.results)          # pre-poblado desde checkpoint o ["",...]
+            all_whisper_segments = list(self.job.all_whisper_segments)  # acumulado, o []
 
             # estado para progreso dinámico
             total_transcribed_seconds = 0.0
             prep_completed_weight = 0.0
             post_completed_weight = 0.0
 
+            # Ajustar contadores si se está reanudando desde un checkpoint
+            if start_idx > 0:
+                for _i in range(start_idx):
+                    _seg = self.job.segments[_i]
+                    total_transcribed_seconds += max(0.0, float(_seg[1] - _seg[0])) if _seg else (file_duration or 0.0)
+                _done_weight = start_idx * per_segment_weight
+                cumulative += _done_weight
+                prep_completed_weight = start_idx * per_segment_weight * prep_frac
+                post_completed_weight = start_idx * per_segment_weight * post_frac
+                self.event_bus.emit(EventType.LOG, f"↩ Retomando desde segmento {start_idx + 1}/{n_segments}")
+                logger.info(f"[Worker #{self.worker_id}] Reanudando: start_idx={start_idx}, cumulative={cumulative:.3f}")
+
             # Transcribir cada segmento con pasos internos
             for idx, segment in enumerate(self.job.segments):
+                # Saltar segmentos ya completados (reanudación desde checkpoint)
+                if idx < start_idx:
+                    continue
+
                 # Verificar cancelación antes de cada segmento
                 if self.is_cancelled():
                     self.event_bus.emit(EventType.LOG, f"Tarea cancelada durante procesamiento: {self.job.file_path}")
                     self.job.update_status("Cancelado", cumulative, 0)
                     self.event_bus.emit(EventType.ERROR, "Tarea cancelada por el usuario")
                     return
-                    
+
+                # Esperar si hay una pausa activa (bloquea hasta resume o cancel)
+                if not self._check_pause():
+                    self.event_bus.emit(EventType.LOG, f"Tarea cancelada durante pausa: {self.job.file_path.name}")
+                    self.job.update_status("Cancelado", cumulative, 0)
+                    self.event_bus.emit(EventType.ERROR, "Tarea cancelada por el usuario")
+                    return
+
                 seg_info = f"{segment[0]}-{segment[1]}s" if segment else "archivo completo"
                 logger.info(f"[Worker #{self.worker_id}] ── Segmento {idx+1}/{n_segments}: {seg_info}")
                 self.event_bus.emit(EventType.LOG, f"[{self.job.device.upper()}] Procesando segmento {idx+1}/{n_segments} ({seg_info})...")
@@ -462,7 +511,7 @@ class TranscriptionWorker(threading.Thread):
                 # Post-proceso: aplicar estilo, agregar al resultado
                 if self.job.settings.style == TranscriptStyle.TIMESTAMPED and segment:
                     text = f"[{segment[0]}s - {segment[1]}s] {text}"
-                results.append(text)
+                results[idx] = text
                 # Guardar resultado parcial en el job
                 try:
                     self.job.set_result(idx, text)
@@ -504,6 +553,27 @@ class TranscriptionWorker(threading.Thread):
                         logger.info(f"[Worker #{self.worker_id}] Temporal eliminado: {temp_file}")
                     except Exception:
                         pass
+
+                # ── CHECKPOINT ─────────────────────────────────────────────────────
+                # Guardar progreso a disco tras cada segmento: si el programa se cierra
+                # o el PC se apaga, al día siguiente la transcripción se reanudará aquí.
+                try:
+                    self.job.start_segment_idx = idx + 1
+                    self.job.all_whisper_segments = all_whisper_segments
+                    _ckpt_settings = {}
+                    if hasattr(self.job, 'settings'):
+                        _ckpt_settings = {
+                            'output_format': self.job.settings.output_format.name,
+                            'style': self.job.settings.style.name,
+                            'language': self.job.settings.language,
+                            'temperature': self.job.settings.temperature,
+                            'beam_size': self.job.settings.beam_size,
+                        }
+                    self.job.save_checkpoint(_ckpt_settings)
+                    logger.info(f"[Worker #{self.worker_id}] Checkpoint guardado: {idx + 1}/{n_segments} seg.")
+                except Exception as _ckpt_err:
+                    logger.warning(f"[Worker #{self.worker_id}] No se pudo guardar checkpoint: {_ckpt_err}")
+                # ───────────────────────────────────────────────────────────────────
             
             # Verificar cancelación después de procesar todos los segmentos
             if self.is_cancelled():
@@ -562,6 +632,12 @@ class TranscriptionWorker(threading.Thread):
             logger.info(f"[Worker #{self.worker_id}] ─── DONE ────────────────────────────────────")
             logger.info(f"[Worker #{self.worker_id}] Tiempo total: {_total_elapsed:.1f}s | Salida: {output_path}")
             self.event_bus.emit(EventType.LOG, f"✅ Completado en {_total_elapsed:.1f}s → {output_path.name}")
+            # Eliminar checkpoint al completar exitosamente
+            try:
+                self.job.delete_checkpoint()
+                logger.info(f"[Worker #{self.worker_id}] Checkpoint eliminado tras completar")
+            except Exception:
+                pass
             # Emitir progreso final y DONE
             self.event_bus.emit(EventType.PROGRESS, min(cumulative, 1.0))
             self.event_bus.emit(EventType.DONE, self.job)
