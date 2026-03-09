@@ -3,9 +3,38 @@ import whisper
 from pathlib import Path
 from pydub import AudioSegment
 from typing import Optional
+import logging
+import os
+
+# Configurar logging
+logger = logging.getLogger(__name__)
+
+# Configurar pydub explícitamente con ffmpeg desde app_config
+try:
+    from app_config import get_resource_path, get_base_path
+    
+    # Buscar ffmpeg
+    search_paths = [
+        get_resource_path("ffmpeg"),
+        get_base_path() / "ffmpeg",
+    ]
+    
+    for base_dir in search_paths:
+        if base_dir.exists():
+            for ffmpeg_exe in base_dir.rglob("ffmpeg.exe"):
+                ffmpeg_dir = ffmpeg_exe.parent
+                AudioSegment.converter = str(ffmpeg_dir / "ffmpeg.exe")
+                AudioSegment.ffmpeg = str(ffmpeg_dir / "ffmpeg.exe")
+                AudioSegment.ffprobe = str(ffmpeg_dir / "ffprobe.exe")
+                logger.info(f"[whisper_local] pydub configurado con ffmpeg: {AudioSegment.ffmpeg}")
+                break
+            break
+except Exception as e:
+    logger.warning(f"[whisper_local] No se pudo configurar pydub explícitamente: {e}")
 
 
-def transcribe_file(model_name: str, device: str, file_path: str, segment: tuple = None) -> str:
+def transcribe_file(model_name: str, device: str, file_path: str, segment: tuple = None, 
+                    language: str = None, temperature: float = 0.0, beam_size: int = 5) -> str:
     """
     Transcribe un archivo de audio/video usando Whisper.
     
@@ -14,61 +43,217 @@ def transcribe_file(model_name: str, device: str, file_path: str, segment: tuple
     - device: "cpu" o "cuda"
     - file_path: ruta del archivo (str o Path)
     - segment: tuple (start_sec, end_sec) para transcribir solo un segmento
+    - language: código ISO del idioma (e.g., 'es', 'en') o None para auto-detección
+    - temperature: control de creatividad (0.0-1.0)
+    - beam_size: tamaño del beam search para precisión
     
     Retorna:
     - Texto transcrito (str)
     """
-
-    # Asegurarse de que file_path sea str
-    file_path = str(file_path)
-
-    # Cargar modelo
-    model = whisper.load_model(model_name, device=device)
     
-    # Si se quiere un segmento, extraerlo temporalmente
-    if segment:
-        from app_config import get_temp_dir
-        start, end = segment
-        audio = AudioSegment.from_file(file_path)
-        audio_segment = audio[start*1000:end*1000]  # convertir a milisegundos
-        temp_file = get_temp_dir() / "temp_segment.wav"
-        audio_segment.export(temp_file, format="wav")
-        file_to_transcribe = str(temp_file)
-    else:
-        file_to_transcribe = file_path
+    try:
+        # Asegurarse de que file_path sea str
+        file_path = str(file_path)
+        logger.info(f"[transcribe_file] Iniciando transcripcion de: {file_path}")
+        logger.info(f"[transcribe_file] Modelo: {model_name}, Device: {device}, Segment: {segment}")
+        
+        # Inicializar temp_file como None
+        temp_file = None
 
-    # Transcribir
-    result = model.transcribe(file_to_transcribe)
-    text = result.get("text", "")
+        # Cargar modelo
+        print(f"Cargando modelo '{model_name}' en {device}...")
+        logger.info(f"[transcribe_file] Cargando modelo Whisper...")
+        model = whisper.load_model(model_name, device=device)
+        logger.info(f"[transcribe_file] Modelo cargado exitosamente")
+        
+        # Si se quiere un segmento, extraerlo temporalmente
+        if segment:
+            logger.info(f"[transcribe_file] Procesando segmento de audio...")
+            from app_config import get_temp_dir
+            start, end = segment
+            print(f"Extrayendo segmento {start}s - {end}s...")
+            logger.info(f"[transcribe_file] Cargando archivo de audio: {file_path}")
+            audio = AudioSegment.from_file(file_path)
+            logger.info(f"[transcribe_file] Audio cargado, duracion: {len(audio)/1000}s")
+            
+            audio_segment = audio[start*1000:end*1000]  # convertir a milisegundos
+            logger.info(f"[transcribe_file] Segmento extraido: {len(audio_segment)/1000}s")
+            
+            # Asegurar que el directorio temporal existe
+            temp_dir = get_temp_dir()
+            logger.info(f"[transcribe_file] Directorio temporal: {temp_dir}")
+            logger.info(f"[transcribe_file] Tipo de temp_dir: {type(temp_dir)}")
+            
+            temp_file = temp_dir / "temp_segment.wav"
+            logger.info(f"[transcribe_file] Archivo temporal: {temp_file}")
+            logger.info(f"[transcribe_file] Tipo de temp_file: {type(temp_file)}")
+            
+            print(f"Exportando segmento temporal a: {temp_file}")
+            # Asegurar que el directorio existe antes de exportar
+            temp_file.parent.mkdir(parents=True, exist_ok=True)
+            logger.info(f"[transcribe_file] Directorio temporal verificado: {temp_file.parent.exists()}")
+            
+            # Exportar con manejo explícito del file handle y validaciones
+            temp_file_str = str(temp_file)
+            logger.info(f"[transcribe_file] Exportando a: {temp_file_str} (tipo: {type(temp_file_str)})")
+            logger.info(f"[transcribe_file] audio_segment: len={len(audio_segment)}ms, type={type(audio_segment)}")
+            logger.info(f"[transcribe_file] pydub ffmpeg: {getattr(AudioSegment, 'ffmpeg', 'NO CONFIGURADO')}")
+            
+            # Validar que audio_segment es válido
+            if not audio_segment or len(audio_segment) == 0:
+                raise ValueError("El segmento de audio está vacío")
+            
+            # Exportar con parámetros explícitos
+            try:
+                audio_segment.export(
+                    temp_file_str,
+                    format="wav",
+                    codec="pcm_s16le",
+                    parameters=["-ar", "16000", "-ac", "1"]
+                )
+                logger.info(f"[transcribe_file] Segmento exportado exitosamente")
+            except Exception as export_error:
+                logger.error(f"[transcribe_file] Error en export: {type(export_error).__name__}: {export_error}")
+                # Intentar export simple como fallback
+                logger.info(f"[transcribe_file] Intentando export simple...")
+                with open(temp_file_str, 'wb') as f:
+                    audio_segment.export(f, format="wav")
+                logger.info(f"[transcribe_file] Export fallback exitoso")
+            
+            logger.info(f"[transcribe_file] Archivo existe: {Path(temp_file_str).exists()}")
+            
+            file_to_transcribe = temp_file_str
+        else:
+            file_to_transcribe = file_path
+            logger.info(f"[transcribe_file] Transcribiendo archivo completo (sin segmentos)")
 
-    # Limpiar archivo temporal si existe
-    if segment:
-        temp_file.unlink(missing_ok=True)
+        # Transcribir
+        print(f"Transcribiendo: {file_to_transcribe}")
+        logger.info(f"[transcribe_file] Iniciando transcripcion de: {file_to_transcribe}")
+        
+        # Construir opciones de transcripción
+        transcribe_options = {}
+        if language:
+            transcribe_options['language'] = language
+        if temperature is not None:
+            transcribe_options['temperature'] = temperature
+        if beam_size is not None:
+            transcribe_options['beam_size'] = beam_size
+        
+        result = model.transcribe(file_to_transcribe, **transcribe_options)
+        text = result.get("text", "")
+        logger.info(f"[transcribe_file] Transcripcion completada, longitud: {len(text)} caracteres")
 
-    return text
+        # Limpiar archivo temporal si existe
+        if temp_file:
+            logger.info(f"[transcribe_file] Limpiando archivo temporal: {temp_file}")
+            if temp_file.exists():
+                temp_file.unlink(missing_ok=True)
+                logger.info(f"[transcribe_file] Archivo temporal eliminado")
+            else:
+                logger.warning(f"[transcribe_file] Archivo temporal no existe para limpieza")
+
+        return text
+        
+    except Exception as e:
+        logger.error(f"[transcribe_file] ERROR: {type(e).__name__}: {str(e)}", exc_info=True)
+        raise
 
 
-def transcribe_with_model(model, file_path: str, segment: Optional[tuple] = None):
+def transcribe_with_model(model, file_path: str, segment: Optional[tuple] = None,
+                         language: str = None, temperature: float = 0.0, beam_size: int = 5):
     """Transcribe using an already-loaded `model`.
 
     Returns the full `result` dict returned by Whisper (includes `text` and `segments`).
     """
-    file_path = str(file_path)
+    
+    try:
+        file_path = str(file_path)
+        logger.info(f"[transcribe_with_model] Iniciando transcripcion: {file_path}")
+        logger.info(f"[transcribe_with_model] Segment: {segment}")
+        
+        # Inicializar temp_file como None
+        temp_file = None
 
-    if segment:
-        from app_config import get_temp_dir
-        start, end = segment
-        audio = AudioSegment.from_file(file_path)
-        audio_segment = audio[start * 1000:end * 1000]
-        temp_file = get_temp_dir() / "temp_segment.wav"
-        audio_segment.export(temp_file, format="wav")
-        file_to_transcribe = str(temp_file)
-    else:
-        file_to_transcribe = file_path
+        if segment:
+            logger.info(f"[transcribe_with_model] Procesando segmento...")
+            from app_config import get_temp_dir
+            start, end = segment
+            
+            logger.info(f"[transcribe_with_model] Cargando audio...")
+            audio = AudioSegment.from_file(file_path)
+            logger.info(f"[transcribe_with_model] Audio cargado: {len(audio)/1000}s")
+            
+            audio_segment = audio[start * 1000:end * 1000]
+            logger.info(f"[transcribe_with_model] Segmento extraido: {len(audio_segment)/1000}s")
+            
+            # Asegurar que el directorio temporal existe
+            temp_dir = get_temp_dir()
+            logger.info(f"[transcribe_with_model] Temp dir: {temp_dir} (tipo: {type(temp_dir)})")
+            
+            temp_file = temp_dir / "temp_segment.wav"
+            logger.info(f"[transcribe_with_model] Temp file: {temp_file} (tipo: {type(temp_file)})")
+            
+            # Asegurar que el directorio existe antes de exportar
+            temp_file.parent.mkdir(parents=True, exist_ok=True)
+            logger.info(f"[transcribe_with_model] Directorio creado/verificado")
+            
+            # Exportar con path como string y validaciones
+            temp_file_str = str(temp_file)
+            logger.info(f"[transcribe_with_model] Exportando a: {temp_file_str}")
+            logger.info(f"[transcribe_with_model] audio_segment: len={len(audio_segment)}ms, type={type(audio_segment)}")
+            logger.info(f"[transcribe_with_model] pydub ffmpeg: {getattr(AudioSegment, 'ffmpeg', 'NO CONFIGURADO')}")
+            
+            # Validar que audio_segment es válido
+            if not audio_segment or len(audio_segment) == 0:
+                raise ValueError("El segmento de audio está vacío")
+            
+            # Exportar con parámetros explícitos
+            try:
+                audio_segment.export(
+                    temp_file_str,
+                    format="wav",
+                    codec="pcm_s16le",
+                    parameters=["-ar", "16000", "-ac", "1"]
+                )
+                logger.info(f"[transcribe_with_model] Export completado")
+            except Exception as export_error:
+                logger.error(f"[transcribe_with_model] Error en export: {type(export_error).__name__}: {export_error}")
+                # Intentar export simple como fallback
+                logger.info(f"[transcribe_with_model] Intentando export fallback...")
+                with open(temp_file_str, 'wb') as f:
+                    audio_segment.export(f, format="wav")
+                logger.info(f"[transcribe_with_model] Export fallback exitoso")
+            
+            logger.info(f"[transcribe_with_model] Archivo existe: {Path(temp_file_str).exists()}")
+            
+            file_to_transcribe = temp_file_str
+        else:
+            file_to_transcribe = file_path
+            logger.info(f"[transcribe_with_model] Usando archivo completo")
 
-    result = model.transcribe(file_to_transcribe)
+        logger.info(f"[transcribe_with_model] Transcribiendo: {file_to_transcribe}")
+        
+        # Construir opciones de transcripción
+        transcribe_options = {}
+        if language:
+            transcribe_options['language'] = language
+        if temperature is not None:
+            transcribe_options['temperature'] = temperature
+        if beam_size is not None:
+            transcribe_options['beam_size'] = beam_size
+        
+        result = model.transcribe(file_to_transcribe, **transcribe_options)
+        logger.info(f"[transcribe_with_model] Transcripcion completada")
 
-    if segment:
-        temp_file.unlink(missing_ok=True)
+        if temp_file:
+            logger.info(f"[transcribe_with_model] Limpiando temporal: {temp_file}")
+            if temp_file.exists():
+                temp_file.unlink(missing_ok=True)
+                logger.info(f"[transcribe_with_model] Temporal eliminado")
 
-    return result
+        return result
+        
+    except Exception as e:
+        logger.error(f"[transcribe_with_model] ERROR: {type(e).__name__}: {str(e)}", exc_info=True)
+        raise

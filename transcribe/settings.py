@@ -19,7 +19,13 @@ class TranscriptionSettings:
     def __init__(
         self,
         output_format: OutputFormat = OutputFormat.TXT,
-        style: TranscriptStyle = TranscriptStyle.PLAIN
+        style: TranscriptStyle = TranscriptStyle.PLAIN,
+        language: str = None,
+        temperature: float = 0.0,
+        beam_size: int = 5
     ):
         self.output_format = output_format
         self.style = style
+        self.language = language  # None = auto-detect, o código ISO (e.g., 'es', 'en')
+        self.temperature = temperature  # 0.0 = más determinista, 1.0 = más aleatorio
+        self.beam_size = beam_size  # Tamaño del beam search (mayor = más preciso pero lento)

@@ -1032,7 +1032,13 @@ function Main {
             Write-Host ("=" * 70) -ForegroundColor Cyan
             Write-Host ""
             
-            Start-Compilation -OneFile $OneFile -ShowConsole $Console -Clean $Clean
+            $compileSuccess = Start-Compilation -OneFile $OneFile -ShowConsole $Console -Clean $Clean
+            
+            if (-not $compileSuccess) {
+                Write-Log "La compilacion fallo. La instalacion esta completa pero no hay ejecutable." -Level WARN
+                Write-Host "`nNOTA: Puedes ejecutar la app con: python main.py" -ForegroundColor Yellow
+                exit 1
+            }
         }
         
     } catch {
@@ -1085,14 +1091,39 @@ function Install-PyInstaller {
 function Remove-OldBuild {
     Write-Log "Limpiando compilaciones anteriores..." -Level INFO
     
-    $dirsToRemove = @("build", "dist", "*.spec")
+    # Cerrar cualquier proceso que pueda estar usando los archivos
+    Get-Process -Name "TranscriptorIA" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     
-    foreach ($item in $dirsToRemove) {
-        if (Test-Path $item) {
-            Remove-Item -Path $item -Recurse -Force -ErrorAction SilentlyContinue
-            Write-Log "Eliminado: $item" -Level INFO
+    # Esperar a que se liberen los procesos
+    Start-Sleep -Seconds 2
+    
+    # Intentar eliminar carpetas con reintentos
+    $folders = @("dist", "build")
+    foreach ($folder in $folders) {
+        if (Test-Path $folder) {
+            $retries = 3
+            $deleted = $false
+            
+            for ($i = 0; $i -lt $retries; $i++) {
+                try {
+                    Remove-Item -Path $folder -Recurse -Force -ErrorAction Stop
+                    Write-Log "Eliminado: $folder" -Level INFO
+                    $deleted = $true
+                    break
+                } catch {
+                    if ($i -lt ($retries - 1)) {
+                        Write-Log "Reintentando eliminar $folder (intento $($i+1)/$retries)..." -Level WARN
+                        Start-Sleep -Seconds 2
+                    } else {
+                        Write-Log "No se pudo eliminar $folder completamente. Algunos archivos pueden estar en uso." -Level WARN
+                    }
+                }
+            }
         }
     }
+    
+    # Eliminar archivos .spec
+    Get-ChildItem -Filter "*.spec" -File | Remove-Item -Force -ErrorAction SilentlyContinue
     
     Write-Log "Limpieza completada" -Level SUCCESS
 }
@@ -1110,9 +1141,11 @@ function Build-Executable {
     # Construir comando PyInstaller
     $pyInstallerArgs = @(
         "--name=$appName",
-        "--clean",
         "--noconfirm"
     )
+    
+    # NO usar --clean aqui, ya limpiamos manualmente antes
+    Write-Log "Nota: Se omite --clean de PyInstaller para evitar problemas de permisos" -Level INFO
     
     # Tipo de compilacion
     if ($OneFile) {
@@ -1156,8 +1189,27 @@ function Build-Executable {
         Write-Log "No se pudieron detectar assets de Whisper" -Level WARN
     }
     
-    # Modulos ocultos
-    $hiddenImports = @("whisper", "torch", "torchaudio", "torchvision", "tkinter", "pydub", "numpy", "tqdm", "dotenv", "docx", "odf", "srt", "ffmpeg")
+    # Modulos ocultos (incluir todas las dependencias criticas)
+    $hiddenImports = @(
+        "whisper", 
+        "torch", 
+        "torchaudio", 
+        "torchvision", 
+        "tkinter", 
+        "pydub", 
+        "numpy", 
+        "tqdm", 
+        "dotenv", 
+        "docx", 
+        "odf", 
+        "srt", 
+        "ffmpeg",
+        "numba",
+        "llvmlite",
+        "numba.core",
+        "numba.core.typing",
+        "numba.core.typing.typeof"
+    )
     foreach ($module in $hiddenImports) {
         $pyInstallerArgs += "--hidden-import=$module"
     }
@@ -1172,16 +1224,28 @@ function Build-Executable {
     $pyInstallerArgs += "main.py"
     
     Write-Log "Ejecutando PyInstaller..." -Level INFO
+    Write-Host "  Compilando (esto puede tardar varios minutos)..." -ForegroundColor Yellow
     
     $pyInstallerExe = ".\venv\Scripts\pyinstaller.exe"
-    & $pyInstallerExe @pyInstallerArgs
     
-    if ($LASTEXITCODE -ne 0) {
-        Write-Log "Error durante la compilacion" -Level ERROR
-        throw "Fallo compilacion"
+    # Ejecutar PyInstaller de manera simple y directa
+    try {
+        $pyInstallerProcess = Start-Process -FilePath $pyInstallerExe -ArgumentList $pyInstallerArgs -Wait -PassThru -NoNewWindow
+        $exitCode = $pyInstallerProcess.ExitCode
+    } catch {
+        Write-Log "Error al ejecutar PyInstaller: $_" -Level ERROR
+        throw "Fallo al iniciar PyInstaller"
     }
     
-    Write-Log "Compilacion completada" -Level SUCCESS
+    if ($exitCode -ne 0) {
+        Write-Log "PyInstaller termino con codigo de error: $exitCode" -Level ERROR
+        throw "PyInstaller fallo con codigo $exitCode"
+    }
+    
+    # Esperar un momento para que el sistema operativo libere los archivos
+    Start-Sleep -Seconds 2
+    
+    Write-Log "PyInstaller completado exitosamente" -Level SUCCESS
 }
 
 function Test-CompiledExecutable {
@@ -1191,8 +1255,22 @@ function Test-CompiledExecutable {
     
     $exePath = if ($OneFile) { "dist\TranscriptorIA.exe" } else { "dist\TranscriptorIA\TranscriptorIA.exe" }
     
+    # Esperar hasta 10 segundos para que aparezca el archivo
+    $maxWait = 10
+    $waited = 0
+    while (-not (Test-Path $exePath) -and $waited -lt $maxWait) {
+        Start-Sleep -Seconds 1
+        $waited++
+    }
+    
     if (-not (Test-Path $exePath)) {
-        Write-Log "No se encontro el ejecutable" -Level ERROR
+        Write-Log "No se encontro el ejecutable en: $exePath" -Level ERROR
+        Write-Log "Contenido de dist/:" -Level INFO
+        if (Test-Path "dist") {
+            Get-ChildItem "dist" -Recurse | Select-Object -First 10 | ForEach-Object {
+                Write-Log "  $($_.FullName)" -Level INFO
+            }
+        }
         return $false
     }
     
@@ -1241,12 +1319,15 @@ function Start-Compilation {
             
             # Crear acceso directo en la raiz del proyecto
             Create-Shortcut -OneFile $OneFile
+            
+            return $true
         } else {
-            throw "Error en compilacion"
+            Write-Log "La compilacion no produjo un ejecutable valido" -Level ERROR
+            throw "Fallo verificacion de ejecutable"
         }
     } catch {
-        Write-Log "Error en compilacion: $_" -Level ERROR
-        throw
+        Write-Log "Error durante el proceso de compilacion: $_" -Level ERROR
+        return $false
     }
 }
 
@@ -1297,8 +1378,15 @@ if ($CompileOnly) {
     Write-Host ""
     
     try {
-        Start-Compilation -OneFile $OneFile -ShowConsole $Console -Clean $Clean
-        exit 0
+        $compileSuccess = Start-Compilation -OneFile $OneFile -ShowConsole $Console -Clean $Clean
+        
+        if ($compileSuccess) {
+            Write-Host "`nCOMPILACION EXITOSA" -ForegroundColor Green
+            exit 0
+        } else {
+            Write-Host "`nCOMPILACION FALLIDA" -ForegroundColor Red
+            exit 1
+        }
     } catch {
         Write-Host "`nERROR: $($_.Exception.Message)" -ForegroundColor Red
         exit 1

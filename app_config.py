@@ -2,10 +2,21 @@
 import os
 import sys
 from pathlib import Path
-from dotenv import load_dotenv
 import torch
+import logging
 
-load_dotenv()
+# Importar dotenv de forma opcional
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    # dotenv no está instalado, continuar sin variables de entorno
+    pass
+
+# Configurar logger para este módulo
+logger = logging.getLogger(__name__)
+
+logger.info("[app_config] Iniciando configuracion...")
 
 # ============================================================================
 # FUNCIONES DE RUTAS PARA PYINSTALLER
@@ -51,6 +62,7 @@ def get_temp_dir():
     """Obtiene directorio para archivos temporales."""
     temp_dir = get_user_data_dir() / 'temp'
     temp_dir.mkdir(parents=True, exist_ok=True)
+    logger.info(f"[get_temp_dir] Directorio temporal: {temp_dir}")
     return temp_dir
 
 def _auto_device():
@@ -82,7 +94,19 @@ def configure_ffmpeg():
         if ffmpeg_str not in os.environ.get("PATH", ""):
             os.environ["PATH"] = f"{ffmpeg_str};{os.environ.get('PATH', '')}"
         
-        print(f"[CONFIG] FFmpeg configurado: {ffmpeg_path}")
+        # Configurar explícitamente pydub.AudioSegment con las rutas
+        # Esto es CRÍTICO para que pydub funcione correctamente
+        try:
+            from pydub import AudioSegment
+            AudioSegment.converter = str(ffmpeg_path / "ffmpeg.exe")
+            AudioSegment.ffmpeg = str(ffmpeg_path / "ffmpeg.exe")
+            AudioSegment.ffprobe = str(ffmpeg_path / "ffprobe.exe")
+            print(f"[CONFIG] FFmpeg configurado: {ffmpeg_path}")
+            logger.info(f"[CONFIG] pydub configurado con ffmpeg: {AudioSegment.ffmpeg}")
+        except ImportError:
+            # pydub aún no está importado, se configurará cuando se importe
+            print(f"[CONFIG] FFmpeg PATH configurado: {ffmpeg_path}")
+        
         return True
     
     print("[CONFIG] FFmpeg no encontrado localmente")

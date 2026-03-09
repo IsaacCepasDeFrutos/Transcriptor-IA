@@ -8,19 +8,68 @@ import time
 from transcribe.job import TranscriptionJob
 from transcribe.settings import OutputFormat, TranscriptStyle
 from ui.event_bus import EventBus, EventType
+import logging
+
+# Configurar logger
+logger = logging.getLogger(__name__)
+
+# Configurar pydub explícitamente con ffmpeg
+try:
+    from app_config import get_resource_path, get_base_path
+    
+    search_paths = [
+        get_resource_path("ffmpeg"),
+        get_base_path() / "ffmpeg",
+    ]
+    
+    for base_dir in search_paths:
+        if base_dir.exists():
+            for ffmpeg_exe in base_dir.rglob("ffmpeg.exe"):
+                ffmpeg_dir = ffmpeg_exe.parent
+                AudioSegment.converter = str(ffmpeg_dir / "ffmpeg.exe")
+                AudioSegment.ffmpeg = str(ffmpeg_dir / "ffmpeg.exe")
+                AudioSegment.ffprobe = str(ffmpeg_dir / "ffprobe.exe")
+                logger.info(f"[worker] pydub configurado con ffmpeg: {AudioSegment.ffmpeg}")
+                break
+            break
+except Exception as e:
+    logger.warning(f"[worker] No se pudo configurar pydub: {e}")
 
 # Para generar DOCX y ODT
 from docx import Document
 from odf.opendocument import OpenDocumentText
 from odf.text import P
 
-def get_audio_duration(file_path):
-    """Obtiene la duración del archivo en segundos usando pydub."""
+def validate_audio_file(file_path):
+    """Valida que el archivo sea de audio/video válido y retorna información."""
     try:
         audio = AudioSegment.from_file(str(file_path))
-        return len(audio) / 1000.0
-    except Exception:
-        return None
+        duration = len(audio) / 1000.0
+        channels = audio.channels
+        frame_rate = audio.frame_rate
+        
+        logger.info(f"Archivo válido: {file_path} - Duración: {duration:.2f}s, Canales: {channels}, Rate: {frame_rate}Hz")
+        return {
+            'valid': True,
+            'duration': duration,
+            'channels': channels,
+            'frame_rate': frame_rate,
+            'error': None
+        }
+    except Exception as e:
+        logger.error(f"Archivo inválido {file_path}: {e}")
+        return {
+            'valid': False,
+            'duration': None,
+            'channels': None,
+            'frame_rate': None,
+            'error': str(e)
+        }
+
+def get_audio_duration(file_path):
+    """Obtiene la duración del archivo en segundos usando pydub."""
+    validation = validate_audio_file(file_path)
+    return validation['duration'] if validation['valid'] else None
 
 
 def generate_segments_by_duration(file_path, segment_duration_seconds=60):
@@ -46,9 +95,35 @@ class TranscriptionWorker(threading.Thread):
         super().__init__()
         self.job = job
         self.event_bus = event_bus
+        self._cancel_flag = threading.Event()
+        self.worker_id = id(self)  # ID único para este worker
+        
+    def cancel(self):
+        """Solicita la cancelación de esta tarea."""
+        logger.info(f"Cancelación solicitada para: {self.job.file_path}")
+        self._cancel_flag.set()
+        
+    def is_cancelled(self):
+        """Verifica si se solicitó cancelación."""
+        return self._cancel_flag.is_set()
 
     def run(self):
         try:
+            # Verificar cancelación antes de comenzar
+            if self.is_cancelled():
+                self.event_bus.emit(EventType.LOG, f"Tarea cancelada antes de iniciar: {self.job.file_path}")
+                self.job.update_status("Cancelado", 0.0, 0)
+                self.event_bus.emit(EventType.ERROR, "Tarea cancelada por el usuario")
+                return
+                
+            # Validar archivo antes de procesar
+            validation = validate_audio_file(self.job.file_path)
+            if not validation['valid']:
+                error_msg = f"Archivo inválido: {validation['error']}"
+                self.event_bus.emit(EventType.ERROR, error_msg)
+                self.job.update_status("Error", 0.0, 0)
+                return
+            
             self.event_bus.emit(EventType.LOG, f"Comenzando transcripción: {self.job.file_path}")
             # Marcar job como iniciado
             try:
@@ -57,7 +132,7 @@ class TranscriptionWorker(threading.Thread):
                 pass
 
             # Obtener duración del archivo (segundos)
-            file_duration = get_audio_duration(self.job.file_path)
+            file_duration = validation['duration']
 
             # Pesos para progreso: carga modelo, guardado, y reparto entre segmentos
             n_segments = len(self.job.segments) or 1
@@ -120,6 +195,7 @@ class TranscriptionWorker(threading.Thread):
             self.event_bus.emit(EventType.PROGRESS, min(cumulative, 1.0))
 
             results = []
+            all_whisper_segments = []  # Guardar todos los segmentos de Whisper para timestamps reales
 
             # estado para progreso dinámico
             total_transcribed_seconds = 0.0
@@ -128,20 +204,75 @@ class TranscriptionWorker(threading.Thread):
 
             # Transcribir cada segmento con pasos internos
             for idx, segment in enumerate(self.job.segments):
+                # Verificar cancelación antes de cada segmento
+                if self.is_cancelled():
+                    self.event_bus.emit(EventType.LOG, f"Tarea cancelada durante procesamiento: {self.job.file_path}")
+                    self.job.update_status("Cancelado", cumulative, 0)
+                    self.event_bus.emit(EventType.ERROR, "Tarea cancelada por el usuario")
+                    return
+                    
                 seg_info = f"{segment[0]}-{segment[1]}s" if segment else "archivo completo"
                 self.event_bus.emit(EventType.LOG, f"[{self.job.device.upper()}] Procesando segmento {idx+1}/{n_segments} ({seg_info})...")
 
                 seg_weight = per_segment_weight
                 # Preparación (extracción) si aplica
                 if segment:
-                    from app_config import get_temp_dir
-                    # extraer temporalmente
-                    start, end = segment
-                    audio = AudioSegment.from_file(str(self.job.file_path))
-                    audio_segment = audio[start*1000:end*1000]
-                    temp_file = get_temp_dir() / "temp_segment.wav"
-                    audio_segment.export(temp_file, format="wav")
-                    file_to_transcribe = str(temp_file)
+                    try:
+                        from app_config import get_temp_dir
+                        # extraer temporalmente
+                        start, end = segment
+                        logger.info(f"[Worker] Extrayendo segmento {start}-{end}s de {self.job.file_path}")
+                        
+                        audio = AudioSegment.from_file(str(self.job.file_path))
+                        logger.info(f"[Worker] Audio cargado: {len(audio)/1000}s")
+                        
+                        audio_segment = audio[start*1000:end*1000]
+                        logger.info(f"[Worker] Segmento extraido: {len(audio_segment)/1000}s")
+                        
+                        # Asegurar que el directorio temporal existe
+                        temp_dir = get_temp_dir()
+                        logger.info(f"[Worker] Temp dir: {temp_dir} (tipo: {type(temp_dir)})")
+                        
+                        temp_file = temp_dir / "temp_segment.wav"
+                        logger.info(f"[Worker] Temp file: {temp_file} (tipo: {type(temp_file)})")
+                        
+                        temp_file.parent.mkdir(parents=True, exist_ok=True)
+                        logger.info(f"[Worker] Directorio verificado: {temp_file.parent.exists()}")
+                        
+                        # Exportar con path como string y validaciones robustas
+                        temp_file_str = str(temp_file)
+                        logger.info(f"[Worker] Exportando a: {temp_file_str} (tipo: {type(temp_file_str)})")
+                        logger.info(f"[Worker] audio_segment: len={len(audio_segment)}ms, type={type(audio_segment)}")
+                        logger.info(f"[Worker] pydub ffmpeg: {getattr(AudioSegment, 'ffmpeg', 'NO CONFIGURADO')}")
+                        
+                        # Validar que audio_segment es válido
+                        if not audio_segment or len(audio_segment) == 0:
+                            raise ValueError("El segmento de audio está vacío")
+                        
+                        # Exportar con parámetros explícitos y manejo de errores
+                        try:
+                            audio_segment.export(
+                                temp_file_str,
+                                format="wav",
+                                codec="pcm_s16le",
+                                parameters=["-ar", "16000", "-ac", "1"]
+                            )
+                            logger.info(f"[Worker] Export completado exitosamente")
+                        except Exception as export_error:
+                            logger.error(f"[Worker] Error en export: {type(export_error).__name__}: {export_error}", exc_info=True)
+                            # Intentar export simple como fallback
+                            logger.info(f"[Worker] Intentando export fallback con file handle...")
+                            with open(temp_file_str, 'wb') as f:
+                                audio_segment.export(f, format="wav")
+                            logger.info(f"[Worker] Export fallback exitoso")
+                        
+                        logger.info(f"[Worker] Archivo creado: {Path(temp_file_str).exists()}")
+                        
+                        file_to_transcribe = temp_file_str
+                        
+                    except Exception as e:
+                        logger.error(f"[Worker] Error en extraccion de segmento: {type(e).__name__}: {str(e)}", exc_info=True)
+                        raise
                     cumulative += seg_weight * prep_frac
                     prep_completed_weight += seg_weight * prep_frac
                     # Emitir JOB_UPDATE prep (usar ETA basado en transcribed seconds si disponible)
@@ -182,12 +313,36 @@ class TranscriptionWorker(threading.Thread):
                     segment_duration = file_duration
 
                 t0 = time.time()
-                result = transcribe_with_model(model, file_to_transcribe, None)
+                # Pasar opciones avanzadas de configuración a Whisper
+                language = getattr(self.job.settings, 'language', None)
+                temperature = getattr(self.job.settings, 'temperature', 0.0)
+                beam_size = getattr(self.job.settings, 'beam_size', 5)
+                
+                result = transcribe_with_model(
+                    model, 
+                    file_to_transcribe, 
+                    None,
+                    language=language,
+                    temperature=temperature,
+                    beam_size=beam_size
+                )
                 t1 = time.time()
 
                 # obtener texto y segmentos del resultado
                 text = result.get("text", "") if isinstance(result, dict) else str(result)
                 whisper_segments = result.get("segments", []) if isinstance(result, dict) else []
+                
+                # Guardar segmentos de Whisper para timestamps reales
+                if whisper_segments:
+                    # Ajustar timestamps si estamos procesando un segmento específico
+                    segment_offset = segment[0] if segment else 0
+                    for ws in whisper_segments:
+                        adjusted_segment = {
+                            'start': ws.get('start', 0.0) + segment_offset,
+                            'end': ws.get('end', 0.0) + segment_offset,
+                            'text': ws.get('text', '')
+                        }
+                        all_whisper_segments.append(adjusted_segment)
 
                 # Si Whisper devolvió segmentos, emitir actualizaciones por cada segmento
                 if whisper_segments:
@@ -250,6 +405,12 @@ class TranscriptionWorker(threading.Thread):
                         pass
                     self.event_bus.emit(EventType.PROGRESS, min(progress_value, 1.0))
 
+                # Verificar cancelación después de transcribir este segmento
+                if self.is_cancelled():
+                    self.event_bus.emit(EventType.LOG, f"Tarea cancelada durante segmento {idx+1}: {self.job.file_path}")
+                    self.job.update_status("Cancelado", cumulative, 0)
+                    return  # Salir sin continuar
+                
                 # Post-proceso: aplicar estilo, agregar al resultado
                 if self.job.settings.style == TranscriptStyle.TIMESTAMPED and segment:
                     text = f"[{segment[0]}s - {segment[1]}s] {text}"
@@ -292,6 +453,12 @@ class TranscriptionWorker(threading.Thread):
                         temp_file.unlink(missing_ok=True)
                     except Exception:
                         pass
+            
+            # Verificar cancelación después de procesar todos los segmentos
+            if self.is_cancelled():
+                self.event_bus.emit(EventType.LOG, f"Tarea cancelada después de transcripción: {self.job.file_path}")
+                self.job.update_status("Cancelado", cumulative, 0)
+                return  # Salir sin guardar ni emitir DONE
 
             # Guardar archivo final — emitir progreso parcial durante el guardado
             final_text = "\n".join(results)
@@ -316,7 +483,8 @@ class TranscriptionWorker(threading.Thread):
                 pass
 
             self.event_bus.emit(EventType.PROGRESS, min(cumulative + save_weight * 0.3, 1.0))
-            output_path = self.save_transcription(final_text)
+            # Pasar los segmentos de Whisper al método de guardado
+            output_path = self.save_transcription(final_text, all_whisper_segments)
             cumulative += save_weight
             # Guardar ruta real en el job
             try:
@@ -340,10 +508,28 @@ class TranscriptionWorker(threading.Thread):
             self.event_bus.emit(EventType.PROGRESS, min(cumulative, 1.0))
             self.event_bus.emit(EventType.DONE, self.job)
 
+        except FileNotFoundError as e:
+            error_msg = f"Archivo no encontrado: {self.job.file_path}"
+            logger.error(f"[Worker] {error_msg}", exc_info=True)
+            self.event_bus.emit(EventType.ERROR, error_msg)
+            self.job.update_status("Error: Archivo no encontrado", 0.0, 0)
+        except PermissionError as e:
+            error_msg = f"Sin permisos para acceder al archivo: {self.job.file_path}"
+            logger.error(f"[Worker] {error_msg}", exc_info=True)
+            self.event_bus.emit(EventType.ERROR, error_msg)
+            self.job.update_status("Error: Sin permisos", 0.0, 0)
+        except ValueError as e:
+            error_msg = f"Error de validación: {str(e)}"
+            logger.error(f"[Worker] {error_msg}", exc_info=True)
+            self.event_bus.emit(EventType.ERROR, error_msg)
+            self.job.update_status(f"Error: {str(e)}", 0.0, 0)
         except Exception as e:
-            self.event_bus.emit(EventType.ERROR, str(e))
+            error_msg = f"Error inesperado: {type(e).__name__}: {str(e)}"
+            logger.error(f"[Worker] {error_msg}", exc_info=True)
+            self.event_bus.emit(EventType.ERROR, error_msg)
+            self.job.update_status(f"Error: {type(e).__name__}", 0.0, 0)
 
-    def save_transcription(self, text: str) -> Path:
+    def save_transcription(self, text: str, whisper_segments: list = None) -> Path:
         """Guarda la transcripción en el formato elegido"""
         base_path = Path(self.job.file_path).with_suffix("")
         fmt = self.job.settings.output_format
@@ -354,12 +540,12 @@ class TranscriptionWorker(threading.Thread):
 
         elif fmt == OutputFormat.SRT:
             out_file = base_path.with_suffix(".srt")
-            srt_content = self._to_srt(text)
+            srt_content = self._to_srt(text, whisper_segments)
             out_file.write_text(srt_content, encoding="utf-8")
 
         elif fmt == OutputFormat.VTT:
             out_file = base_path.with_suffix(".vtt")
-            vtt_content = self._to_vtt(text)
+            vtt_content = self._to_vtt(text, whisper_segments)
             out_file.write_text(vtt_content, encoding="utf-8")
 
         elif fmt == OutputFormat.DOCX:
@@ -382,24 +568,61 @@ class TranscriptionWorker(threading.Thread):
 
         self.event_bus.emit(EventType.LOG, f"Transcripción guardada en: {out_file}")
         return out_file
+    
+    def _format_timestamp_srt(self, seconds: float) -> str:
+        """Convierte segundos a formato SRT: HH:MM:SS,mmm"""
+        hours = int(seconds // 3600)
+        minutes = int((seconds % 3600) // 60)
+        secs = int(seconds % 60)
+        millis = int((seconds % 1) * 1000)
+        return f"{hours:02d}:{minutes:02d}:{secs:02d},{millis:03d}"
+    
+    def _format_timestamp_vtt(self, seconds: float) -> str:
+        """Convierte segundos a formato VTT: HH:MM:SS.mmm"""
+        hours = int(seconds // 3600)
+        minutes = int((seconds % 3600) // 60)
+        secs = int(seconds % 60)
+        millis = int((seconds % 1) * 1000)
+        return f"{hours:02d}:{minutes:02d}:{secs:02d}.{millis:03d}"
 
-    def _to_srt(self, text: str) -> str:
-        """Genera un archivo SRT simple, separando por párrafos"""
-        lines = text.split("\n")
-        srt_lines = []
-        for idx, line in enumerate(lines, 1):
-            # Timestamps simples ficticios: 1s por línea (para ejemplo)
-            start = idx - 1
-            end = idx
-            srt_lines.append(f"{idx}\n00:00:{start:02d},000 --> 00:00:{end:02d},000\n{line}\n")
-        return "\n".join(srt_lines)
+    def _to_srt(self, text: str, whisper_segments: list = None) -> str:
+        """Genera un archivo SRT con timestamps reales de Whisper"""
+        if whisper_segments and len(whisper_segments) > 0:
+            # Usar timestamps reales de Whisper
+            srt_lines = []
+            for idx, segment in enumerate(whisper_segments, 1):
+                start_time = self._format_timestamp_srt(segment['start'])
+                end_time = self._format_timestamp_srt(segment['end'])
+                text_line = segment['text'].strip()
+                srt_lines.append(f"{idx}\n{start_time} --> {end_time}\n{text_line}\n")
+            return "\n".join(srt_lines)
+        else:
+            # Fallback a timestamps ficticios si no hay segmentos
+            lines = text.split("\n")
+            srt_lines = []
+            for idx, line in enumerate(lines, 1):
+                start = idx - 1
+                end = idx
+                srt_lines.append(f"{idx}\n00:00:{start:02d},000 --> 00:00:{end:02d},000\n{line}\n")
+            return "\n".join(srt_lines)
 
-    def _to_vtt(self, text: str) -> str:
-        """Genera un archivo VTT simple, separando por párrafos"""
-        lines = text.split("\n")
-        vtt_lines = ["WEBVTT\n"]
-        for idx, line in enumerate(lines):
-            start = idx
-            end = idx + 1
-            vtt_lines.append(f"00:00:{start:02d}.000 --> 00:00:{end:02d}.000\n{line}\n")
-        return "\n".join(vtt_lines)
+    def _to_vtt(self, text: str, whisper_segments: list = None) -> str:
+        """Genera un archivo VTT con timestamps reales de Whisper"""
+        if whisper_segments and len(whisper_segments) > 0:
+            # Usar timestamps reales de Whisper
+            vtt_lines = ["WEBVTT\n"]
+            for segment in whisper_segments:
+                start_time = self._format_timestamp_vtt(segment['start'])
+                end_time = self._format_timestamp_vtt(segment['end'])
+                text_line = segment['text'].strip()
+                vtt_lines.append(f"{start_time} --> {end_time}\n{text_line}\n")
+            return "\n".join(vtt_lines)
+        else:
+            # Fallback a timestamps ficticios si no hay segmentos
+            lines = text.split("\n")
+            vtt_lines = ["WEBVTT\n"]
+            for idx, line in enumerate(lines):
+                start = idx
+                end = idx + 1
+                vtt_lines.append(f"00:00:{start:02d}.000 --> 00:00:{end:02d}.000\n{line}\n")
+            return "\n".join(vtt_lines)
