@@ -2,7 +2,6 @@
 import tkinter as tk
 from tkinter import filedialog, ttk, scrolledtext, messagebox
 from pathlib import Path
-from pydub import AudioSegment
 from concurrent.futures import ThreadPoolExecutor
 import threading
 import json
@@ -12,6 +11,9 @@ from transcribe.job import TranscriptionJob
 from transcribe.worker import TranscriptionWorker
 from ui.event_bus import EventBus, EventType
 from app_config import WHISPER_DEVICE, WHISPER_MODEL
+import logging
+
+logger = logging.getLogger(__name__)
 
 # Colores modernos
 COLORS = {
@@ -225,6 +227,7 @@ class TranscriptorGUI:
 
         # Cargar configuración persistida si existe
         self._load_user_config()
+        logger.info(f"[GUI] Config cargada: modelo={self.config['model']}, formato={self.config['format']}, device={WHISPER_DEVICE}")
         
         # Cola de transcripción
         self.queue = []  # Lista de rutas de archivo
@@ -470,7 +473,7 @@ class TranscriptorGUI:
                 if validation['valid']:
                     if str(path_obj) not in self.queue:
                         self.queue.append(str(path_obj))
-                        self._add_to_queue_table(str(path_obj))
+                        self._add_to_queue_table(str(path_obj), duration=validation['duration'])
                         added_count = 1
                         self.log(f"📄 Se agregó: {path_obj.name}")
                 else:
@@ -496,7 +499,7 @@ class TranscriptorGUI:
                 if validation['valid']:
                     if file_path not in self.queue:
                         self.queue.append(file_path)
-                        self._add_to_queue_table(file_path)
+                        self._add_to_queue_table(file_path, duration=validation['duration'])
                         added_count += 1
                         nuevos.append(file_path)
                 else:
@@ -525,19 +528,15 @@ class TranscriptorGUI:
         elif not invalid_files:
             messagebox.showinfo("Info", "Los archivos seleccionados ya estaban en la cola.")
     
-    def _add_to_queue_table(self, file_path):
-        """Agrega un archivo a la tabla con estado 'En cola'."""
+    def _add_to_queue_table(self, file_path, duration=None):
+        """Agrega un archivo a la tabla con estado 'En cola'.
+        
+        Se puede pasar 'duration' directamente para evitar recargar el audio.
+        """
         file_name = Path(file_path).name
         # Normalizar ruta para ID único (lowercase para evitar problemas en Windows)
         normalized_path = str(Path(file_path)).lower()
         tree_id = normalized_path
-        # Calcular duración (segundos) si es posible
-        duration = None
-        try:
-            audio = AudioSegment.from_file(str(file_path))
-            duration = len(audio) / 1000.0
-        except Exception:
-            duration = None
 
         if not self.jobs_tree.exists(tree_id):
             self.jobs_tree.insert('', 'end', iid=tree_id, values=(
@@ -594,6 +593,8 @@ class TranscriptorGUI:
         self.root.wait_window(dialog)
         if dialog.result:
             self.config = dialog.result
+            logger.info(f"[GUI] Config actualizada: modelo={self.config['model']}, formato={self.config['format']}, lang={self.config.get('language','auto')}, temp={self.config.get('temperature',0.0)}, beam={self.config.get('beam_size',5)}")
+            self.log(f"⚙️  Config: modelo={self.config['model']} | formato={self.config['format']} | lang={self.config.get('language','auto')} | temp={self.config.get('temperature',0.0)} | beam={self.config.get('beam_size',5)}")
             # persistir en disco
             try:
                 self._save_user_config()
@@ -762,6 +763,7 @@ class TranscriptorGUI:
                     # Merge defaults with persisted
                     for k, v in data.items():
                         self.config[k] = v
+                logger.info(f"[GUI] Configuración cargada desde: {self._config_path}")
         except Exception:
             # no bloquear si falla la carga
             pass
@@ -770,6 +772,7 @@ class TranscriptorGUI:
         try:
             with open(self._config_path, 'w', encoding='utf-8') as f:
                 json.dump(self.config, f, ensure_ascii=False, indent=2)
+            logger.info(f"[GUI] Configuración guardada: {self._config_path}")
         except Exception:
             raise
 
@@ -786,7 +789,8 @@ class TranscriptorGUI:
         self.processing = True
         self.transcribe_btn.config(state='disabled')
         self.cancel_btn.config(state='normal')
-        self.log(f"🚀 Iniciando transcripción de {len(self.queue)} archivo(s)")
+        logger.info(f"[GUI] Iniciando cola: {len(self.queue)} archivo(s) | modelo={self.config['model']} | device={WHISPER_DEVICE} | formato={self.config['format']} | lang={self.config.get('language','auto')}")
+        self.log(f"🚀 Iniciando transcripción de {len(self.queue)} archivo(s) | modelo={self.config['model']} | device={WHISPER_DEVICE} | formato={self.config['format']}")
         self._process_queue()
     
     def cancel_current(self):
@@ -796,6 +800,7 @@ class TranscriptorGUI:
             return
         
         if messagebox.askyesno("Confirmar cancelación", "¿Deseas cancelar la transcripción actual?"):
+            logger.info(f"[GUI] Cancelación solicitada por usuario: {self.current_worker.job.file_path.name if self.current_worker and self.current_worker.job else 'desconocido'}")
             self.log("⚠️ Cancelando transcripción actual...")
             self.current_worker.cancel()
             # Marcar archivo como cancelado en la tabla
@@ -824,8 +829,8 @@ class TranscriptorGUI:
         
         file_path = self.queue.pop(0)
         self._update_queue_label()
-        
-        # Actualizar estado a "Procesando" en la tabla
+        logger.info(f"[GUI] Procesando siguiente archivo: {Path(file_path).name} (quedan {len(self.queue)} en cola)")
+        self.log(f"📁 Procesando: {Path(file_path).name} (quedan {len(self.queue)} en cola)")
         normalized_path = str(Path(file_path)).lower()
         if normalized_path in self.queue_items:
             entry = self.queue_items.get(normalized_path)
@@ -884,14 +889,14 @@ class TranscriptorGUI:
                 beam_size=self.config.get('beam_size', 5)
             )
             job.settings = settings
+            logger.info(f"[GUI] Job creado: modelo={job.model_name}, device={job.device}, segmentos={len(job.segments)}, formato={settings.output_format.name}, lang={language or 'auto'}, temp={settings.temperature}, beam={settings.beam_size}")
 
             worker = TranscriptionWorker(job, self.event_bus)
             self.current_worker = worker  # Guardar referencia para cancelación
             worker.start()
-            
-            self.log(f"📁 Procesando: {Path(file_path).name}")
         except Exception as e:
-            self.log(f"❌ Error: {str(e)}")
+            logger.error(f"[GUI] Error al crear/lanzar worker: {type(e).__name__}: {e}", exc_info=True)
+            self.log(f"❌ Error al iniciar: {str(e)}")
             self.current_worker = None
             self.root.after(500, self._process_queue)
 

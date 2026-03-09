@@ -468,63 +468,86 @@ function Remove-ExistingPyTorch {
 
 function Install-PyTorch {
     param(
-        [string]$Device = "cpu"
+        [string]$Device = "cpu",
+        [string]$WheelUrl = "https://download.pytorch.org/whl/cpu"
     )
     
     Write-Section "INSTALANDO PYTORCH ($Device)"
     
     Remove-ExistingPyTorch
     
+    # Determinar URL del wheel
+    $indexUrl = if ($Device -eq "cuda") { $WheelUrl } else { "https://download.pytorch.org/whl/cpu" }
+    $cudaLabel = if ($indexUrl -match "cu(\d+)$") { "CUDA $($matches[1])" } else { "CPU-only" }
+    
     try {
-        if ($Device -eq "cuda") {
-            Write-Log "Instalando PyTorch con soporte CUDA 11.8..."
-            Write-Log "Esta operacion puede tardar varios minutos..."
+        Write-Log "Instalando PyTorch [$cudaLabel] desde: $indexUrl"
+        Write-Log "Esta operacion puede tardar varios minutos..."
+
+        Invoke-WithRetry -OperationName "Instalacion de PyTorch" -MaxRetries 2 -ScriptBlock {
+            $process = Start-Process -FilePath "python" -ArgumentList `
+                "-m", "pip", "install", "torch", "torchvision", "torchaudio", `
+                "--index-url", $indexUrl, `
+                "--no-cache-dir" `
+                -NoNewWindow -Wait -PassThru
             
-            Invoke-WithRetry -OperationName "Instalacion de PyTorch CUDA" -MaxRetries 2 -ScriptBlock {
-                $process = Start-Process -FilePath "python" -ArgumentList `
-                    "-m", "pip", "install", "torch", "torchvision", "torchaudio", `
-                    "--index-url", "https://download.pytorch.org/whl/cu118", `
-                    "--no-cache-dir" `
-                    -NoNewWindow -Wait -PassThru
-                
-                if ($process.ExitCode -ne 0) {
-                    throw "Instalacion de PyTorch CUDA fallo"
-                }
+            if ($process.ExitCode -ne 0) {
+                throw "Instalacion de PyTorch fallo (exit $($process.ExitCode))"
             }
-        } else {
-            Write-Log "Instalando PyTorch CPU-only..."
-            
-            Invoke-WithRetry -OperationName "Instalacion de PyTorch CPU" -MaxRetries 2 -ScriptBlock {
+        }
+
+        # Verificar que PyTorch importa
+        $torchVersion = python -c "import torch; print(torch.__version__)" 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            throw "PyTorch no se pudo importar tras la instalacion"
+        }
+        Write-Log "PyTorch $torchVersion instalado" -Level SUCCESS
+
+        # Verificacion REAL de CUDA: crear tensor y ejecutar operacion
+        if ($Device -eq "cuda") {
+            Write-Log "Verificando compatibilidad REAL de CUDA (prueba de tensor)..."
+            $cudaTest = python -c @"
+import sys, warnings, traceback
+warnings.filterwarnings('ignore')
+try:
+    import torch
+    if not torch.cuda.is_available():
+        print('CUDA_NOT_AVAILABLE')
+        sys.exit(1)
+    device_name = torch.cuda.get_device_name(0)
+    t = torch.zeros(4, device='cuda')
+    r = (t + 1).sum().item()
+    print(f'CUDA_OK:{device_name}')
+except Exception as e:
+    print(f'CUDA_FAIL:{e}')
+    sys.exit(2)
+"@ 2>&1
+
+            if ($cudaTest -match "CUDA_OK:(.+)") {
+                Write-Log "CUDA funcional en: $($matches[1])" -Level SUCCESS
+            } elseif ($cudaTest -match "CUDA_FAIL:(.+)") {
+                Write-Log "CUDA no es compatible con este PyTorch: $($matches[1])" -Level WARN
+                Write-Log "La aplicacion usara CPU automaticamente." -Level WARN
+
+                # Reinstalar version CPU para no desperdiciar espacio con CUDA inutilizable
+                Write-Log "Reinstalando PyTorch CPU-only para ahorrar espacio..."
+                python -m pip uninstall torch torchvision torchaudio -y --quiet 2>$null
                 $process = Start-Process -FilePath "python" -ArgumentList `
                     "-m", "pip", "install", "torch", "torchvision", "torchaudio", `
                     "--index-url", "https://download.pytorch.org/whl/cpu", `
                     "--no-cache-dir" `
                     -NoNewWindow -Wait -PassThru
-                
-                if ($process.ExitCode -ne 0) {
-                    throw "Instalacion de PyTorch CPU fallo"
+                if ($process.ExitCode -eq 0) {
+                    Write-Log "PyTorch CPU-only instalado como fallback" -Level SUCCESS
+                    # Avisar al caller que debemos cambiar a cpu
+                    return "cpu"
                 }
-            }
-        }
-        
-        # Verificar instalacion de PyTorch
-        Write-Log "Verificando instalacion de PyTorch..."
-        $torchVersion = python -c "import torch; print(torch.__version__)" 2>&1
-        
-        if ($LASTEXITCODE -ne 0) {
-            throw "PyTorch no se pudo importar despues de la instalacion"
-        }
-        
-        Write-Log "PyTorch $torchVersion instalado correctamente" -Level SUCCESS
-        
-        if ($Device -eq "cuda") {
-            $cudaAvailable = python -c "import torch; print(torch.cuda.is_available())" 2>&1
-            if ($cudaAvailable -eq "True") {
-                Write-Log "CUDA disponible y funcional" -Level SUCCESS
             } else {
-                Write-Log "CUDA no esta disponible. Verifique los drivers de NVIDIA" -Level WARN
+                Write-Log "CUDA no disponible: $cudaTest" -Level WARN
             }
         }
+
+        return $Device
         
     } catch {
         Write-Log "Error al instalar PyTorch: $($_.Exception.Message)" -Level ERROR
@@ -669,7 +692,9 @@ function Get-NvidiaGPUInfo {
         HasGPU = $false
         GPUName = $null
         VRAM_MB = 0
-        CUDAVersion = $null
+        DriverVersion = $null
+        ComputeCap = $null      # e.g. "12.0" para sm_120
+        MaxCudaVersion = $null  # CUDA max soportada por el driver
     }
     
     try {
@@ -680,30 +705,42 @@ function Get-NvidiaGPUInfo {
             Write-Log "nvidia-smi no encontrado. No hay GPU NVIDIA o drivers no instalados"
             return $gpuInfo
         }
-        
-        $gpuList = & nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>$null
+
+        # Obtener nombre, VRAM y compute capability
+        $gpuList = & nvidia-smi --query-gpu=name,memory.total,compute_cap --format=csv,noheader,nounits 2>$null
         
         if ($LASTEXITCODE -eq 0 -and $gpuList) {
             foreach ($line in $gpuList) {
                 $parts = $line -split ","
                 if ($parts.Count -ge 2) {
-                    $name = $parts[0].Trim()
-                    $vram = [int]$parts[1].Trim()
+                    $name    = $parts[0].Trim()
+                    $vram    = [int]$parts[1].Trim()
+                    $cap     = if ($parts.Count -ge 3) { $parts[2].Trim() } else { $null }
                     
-                    Write-Log "GPU detectada: $name ($vram MB VRAM)" -Level SUCCESS
+                    Write-Log "GPU detectada: $name ($vram MB VRAM, compute $cap)" -Level SUCCESS
                     
                     if ($vram -gt $gpuInfo.VRAM_MB) {
-                        $gpuInfo.HasGPU = $true
-                        $gpuInfo.GPUName = $name
-                        $gpuInfo.VRAM_MB = $vram
+                        $gpuInfo.HasGPU       = $true
+                        $gpuInfo.GPUName      = $name
+                        $gpuInfo.VRAM_MB      = $vram
+                        $gpuInfo.ComputeCap   = $cap
                     }
                 }
             }
-            
-            # Obtener version de CUDA
-            $cudaVersion = & nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>$null | Select-Object -First 1
-            $gpuInfo.CUDAVersion = $cudaVersion
-            
+
+            # Obtener version de driver y CUDA maxima soportada desde la primera linea de nvidia-smi
+            $smiHeader = & nvidia-smi 2>$null | Select-Object -First 4
+            foreach ($h in $smiHeader) {
+                if ($h -match "Driver Version:\s*([\d\.]+)") {
+                    $gpuInfo.DriverVersion = $matches[1]
+                }
+                if ($h -match "CUDA Version:\s*([\d\.]+)") {
+                    $gpuInfo.MaxCudaVersion = $matches[1]
+                }
+            }
+
+            if ($gpuInfo.DriverVersion)  { Write-Log "Driver NVIDIA : $($gpuInfo.DriverVersion)" }
+            if ($gpuInfo.MaxCudaVersion) { Write-Log "CUDA max (driver): $($gpuInfo.MaxCudaVersion)" }
         } else {
             Write-Log "No se detectaron GPUs NVIDIA"
         }
@@ -713,6 +750,67 @@ function Get-NvidiaGPUInfo {
     }
     
     return $gpuInfo
+}
+
+function Get-PyTorchWheelUrl {
+    <#
+    .SYNOPSIS
+        Devuelve la URL del index de PyTorch adecuada segun la compute capability de la GPU
+        y la version de CUDA maxima que soporta el driver instalado.
+
+    Mapa de compatibilidad (marzo 2026):
+      sm_120+  (Blackwell, RTX 5xxx)  -> cu128
+      sm_89-sm_90 (Ada/Hopper, RTX 4xxx, H100) -> cu124
+      sm_70-sm_86 (Turing/Ampere, RTX 2xxx-3xxx) -> cu121
+      sm <= sm_61 o sin GPU           -> cpu
+    #>
+    param(
+        [string]$ComputeCap,      # e.g. "12.0"  (sm_120)
+        [string]$MaxCudaVersion   # e.g. "12.8"
+    )
+
+    # Normalizar: "12.0" -> 1200, "8.6" -> 860
+    $smInt = 0
+    if ($ComputeCap -match "^(\d+)\.(\d+)$") {
+        $smInt = [int]$matches[1] * 100 + [int]$matches[2] * 10
+    }
+
+    # Normalizar version CUDA del driver: "12.8" -> 128, "11.8" -> 118
+    $cudaDriverInt = 0
+    if ($MaxCudaVersion -match "^(\d+)\.(\d+)$") {
+        $cudaDriverInt = [int]$matches[1] * 10 + [int]$matches[2]
+    }
+
+    # Blackwell (sm_120+) -> necesita cu128
+    if ($smInt -ge 1200) {
+        if ($cudaDriverInt -ge 128) {
+            Write-Log "GPU Blackwell (sm_$($smInt/10)) detectada -> intentando PyTorch cu128" -Level SUCCESS
+            return "https://download.pytorch.org/whl/cu128"
+        } else {
+            Write-Log "GPU Blackwell (sm_$($smInt/10)) pero driver CUDA $MaxCudaVersion < 12.8 -> CPU" -Level WARN
+            return "cpu"
+        }
+    }
+
+    # Ada Lovelace / Hopper (sm_89-sm_90)
+    if ($smInt -ge 890) {
+        Write-Log "GPU Ada/Hopper (sm_$($smInt/10)) -> PyTorch cu124" -Level SUCCESS
+        return "https://download.pytorch.org/whl/cu124"
+    }
+
+    # Turing / Ampere (sm_70-sm_86)
+    if ($smInt -ge 700) {
+        Write-Log "GPU Turing/Ampere (sm_$($smInt/10)) -> PyTorch cu121" -Level SUCCESS
+        return "https://download.pytorch.org/whl/cu121"
+    }
+
+    # GPUs antiguas o sin info
+    if ($smInt -gt 0) {
+        Write-Log "GPU antigua (sm_$($smInt/10)) -> PyTorch CPU" -Level WARN
+        return "cpu"
+    }
+
+    return "cpu"
 }
 
 function Get-CPUInfo {
@@ -748,52 +846,38 @@ function Select-OptimalConfiguration {
     Write-Section "SELECCIONANDO CONFIGURACION OPTIMA"
     
     $config = @{
-        Device = "cpu"
-        Model = "base"
+        Device         = "cpu"
+        Model          = "base"
+        PyTorchWheelUrl = "cpu"
     }
     
     if ($GPUInfo.HasGPU) {
-        $config.Device = "cuda"
-        $vram = $GPUInfo.VRAM_MB
-        
-        if ($vram -ge 16000) {
-            $config.Model = "large"
-            Write-Log "GPU con ${vram}MB VRAM -> Modelo: large (mejor calidad)" -Level SUCCESS
+        $wheelUrl = Get-PyTorchWheelUrl -ComputeCap $GPUInfo.ComputeCap -MaxCudaVersion $GPUInfo.MaxCudaVersion
+
+        if ($wheelUrl -eq "cpu") {
+            # GPU detectada pero no compatible con ningun wheel CUDA disponible
+            Write-Log "GPU '${$GPUInfo.GPUName}' NO es compatible con PyTorch CUDA disponible -> CPU" -Level WARN
+            Write-Log "  Compute capability : $($GPUInfo.ComputeCap)" -Level WARN
+            Write-Log "  CUDA driver max    : $($GPUInfo.MaxCudaVersion)" -Level WARN
+        } else {
+            $config.Device          = "cuda"
+            $config.PyTorchWheelUrl = $wheelUrl
+            $vram = $GPUInfo.VRAM_MB
+
+            if ($vram -ge 16000)     { $config.Model = "large";  Write-Log "GPU ${vram}MB VRAM -> Modelo: large"  -Level SUCCESS }
+            elseif ($vram -ge 10000) { $config.Model = "medium"; Write-Log "GPU ${vram}MB VRAM -> Modelo: medium" -Level SUCCESS }
+            elseif ($vram -ge 6000)  { $config.Model = "small";  Write-Log "GPU ${vram}MB VRAM -> Modelo: small"  -Level SUCCESS }
+            elseif ($vram -ge 4000)  { $config.Model = "base";   Write-Log "GPU ${vram}MB VRAM -> Modelo: base"   -Level SUCCESS }
+            else                     { $config.Model = "tiny";   Write-Log "GPU ${vram}MB VRAM (baja) -> Modelo: tiny" -Level WARN }
         }
-        elseif ($vram -ge 10000) {
-            $config.Model = "medium"
-            Write-Log "GPU con ${vram}MB VRAM -> Modelo: medium (buena calidad)" -Level SUCCESS
-        }
-        elseif ($vram -ge 6000) {
-            $config.Model = "small"
-            Write-Log "GPU con ${vram}MB VRAM -> Modelo: small (calidad aceptable)" -Level SUCCESS
-        }
-        elseif ($vram -ge 4000) {
-            $config.Model = "base"
-            Write-Log "GPU con ${vram}MB VRAM -> Modelo: base (rapido)" -Level SUCCESS
-        }
-        else {
-            $config.Model = "tiny"
-            Write-Log "GPU con ${vram}MB VRAM limitada -> Modelo: tiny (muy rapido)" -Level WARN
-        }
-        
-    } else {
-        Write-Log "Sin GPU NVIDIA -> Usando CPU"
-        
+    }
+
+    if ($config.Device -eq "cpu") {
+        Write-Log "Sin GPU CUDA valida -> Usando CPU"
         $cores = $CPUInfo.Cores
-        
-        if ($cores -ge 16) {
-            $config.Model = "medium"
-            Write-Log "CPU potente ($cores cores) -> Modelo: medium" -Level SUCCESS
-        }
-        elseif ($cores -ge 8) {
-            $config.Model = "small"
-            Write-Log "CPU estandar ($cores cores) -> Modelo: small" -Level SUCCESS
-        }
-        else {
-            $config.Model = "base"
-            Write-Log "CPU basica ($cores cores) -> Modelo: base" -Level SUCCESS
-        }
+        if ($cores -ge 16)    { $config.Model = "medium"; Write-Log "CPU potente ($cores cores) -> Modelo: medium" -Level SUCCESS }
+        elseif ($cores -ge 8) { $config.Model = "small";  Write-Log "CPU estandar ($cores cores) -> Modelo: small"  -Level SUCCESS }
+        else                  { $config.Model = "base";   Write-Log "CPU basica ($cores cores) -> Modelo: base"    -Level SUCCESS }
     }
     
     Write-Host "`n+-------------------------------------+" -ForegroundColor Green
@@ -1001,8 +1085,20 @@ function Main {
         # 5. Instalar dependencias core
         Install-CoreDependencies
         
-        # 6. Instalar PyTorch
-        Install-PyTorch -Device $config.Device
+        # 6. Instalar PyTorch con el wheel correcto para la GPU detectada
+        $actualDevice = Install-PyTorch -Device $config.Device -WheelUrl $config.PyTorchWheelUrl
+
+        # Si Install-PyTorch hizo fallback a CPU (GPU incompatible), actualizar config
+        if ($actualDevice -eq "cpu" -and $config.Device -eq "cuda") {
+            Write-Log "PyTorch no pudo usar CUDA -> ajustando configuracion a CPU" -Level WARN
+            $config.Device = "cpu"
+            # Recalcular modelo segun CPU
+            $cores = $cpuInfo.Cores
+            if ($cores -ge 16)    { $config.Model = "medium" }
+            elseif ($cores -ge 8) { $config.Model = "small" }
+            else                  { $config.Model = "base" }
+            Write-Log "Configuracion ajustada: Device=cpu, Modelo=$($config.Model)" -Level WARN
+        }
         
         # 7. Instalar Whisper
         Install-Whisper
@@ -1122,8 +1218,10 @@ function Remove-OldBuild {
         }
     }
     
-    # Eliminar archivos .spec
-    Get-ChildItem -Filter "*.spec" -File | Remove-Item -Force -ErrorAction SilentlyContinue
+    # Eliminar archivos __pycache__ y temporales de compilacion (NO los .spec)
+    Get-ChildItem -Filter "*.spec" -File | ForEach-Object {
+        Write-Log "Conservando spec existente: $($_.Name)" -Level INFO
+    }
     
     Write-Log "Limpieza completada" -Level SUCCESS
 }

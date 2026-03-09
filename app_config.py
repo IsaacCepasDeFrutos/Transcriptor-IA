@@ -67,7 +67,29 @@ def get_temp_dir():
 
 def _auto_device():
     if torch.cuda.is_available():
-        return "cuda"
+        try:
+            gpu_name = torch.cuda.get_device_name(0)
+            # Verificar compatibilidad real: intentar una operación en la GPU.
+            # is_available() devuelve True incluso con GPUs incompatibles con la build
+            # de PyTorch instalada (p.ej. Blackwell sm_120 con PyTorch < 2.7).
+            import warnings
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")  # convertir UserWarning en excepción
+                _test = torch.zeros(1, device="cuda")
+                _ = _test + 1
+                del _test
+            logger.info(f"[CONFIG] CUDA compatible: {gpu_name} → usando GPU")
+            return "cuda"
+        except Exception as e:
+            try:
+                gpu_name = torch.cuda.get_device_name(0)
+            except Exception:
+                gpu_name = "desconocida"
+            logger.warning(f"[CONFIG] GPU detectada ({gpu_name}) pero NO es compatible con el PyTorch instalado.")
+            logger.warning(f"[CONFIG] Detalle: {e}")
+            logger.warning(f"[CONFIG] → Usando CPU. Para usar la GPU actualiza PyTorch a una versión que soporte tu GPU.")
+            return "cpu"
+    logger.info("[CONFIG] CUDA no disponible → usando CPU")
     return "cpu"
 
 def configure_ffmpeg():
@@ -101,15 +123,14 @@ def configure_ffmpeg():
             AudioSegment.converter = str(ffmpeg_path / "ffmpeg.exe")
             AudioSegment.ffmpeg = str(ffmpeg_path / "ffmpeg.exe")
             AudioSegment.ffprobe = str(ffmpeg_path / "ffprobe.exe")
-            print(f"[CONFIG] FFmpeg configurado: {ffmpeg_path}")
             logger.info(f"[CONFIG] pydub configurado con ffmpeg: {AudioSegment.ffmpeg}")
         except ImportError:
             # pydub aún no está importado, se configurará cuando se importe
-            print(f"[CONFIG] FFmpeg PATH configurado: {ffmpeg_path}")
+            logger.info(f"[CONFIG] FFmpeg PATH configurado: {ffmpeg_path}")
         
         return True
     
-    print("[CONFIG] FFmpeg no encontrado localmente")
+    logger.warning("[CONFIG] FFmpeg no encontrado localmente")
     return False
 
 def configure_whisper_cache():
@@ -117,14 +138,10 @@ def configure_whisper_cache():
     cache_dir = get_user_data_dir() / 'models'
     cache_dir.mkdir(parents=True, exist_ok=True)
     
-    # Whisper usa XDG_CACHE_HOME en Linux y %USERPROFILE%/.cache en Windows
-    # Podemos forzar la ubicacion con una variable de entorno
     os.environ['WHISPER_CACHE'] = str(cache_dir)
-    
-    # torch.hub tambien necesita configuracion
     torch.hub.set_dir(str(cache_dir / 'torch'))
     
-    print(f"[CONFIG] Cache de modelos: {cache_dir}")
+    logger.info(f"[CONFIG] Cache de modelos Whisper: {cache_dir}")
     return cache_dir
 
 # Configurar FFmpeg ANTES de que se importe pydub en cualquier modulo
@@ -142,4 +159,9 @@ ALLOWED_MODELS = {"tiny", "base", "small", "medium", "large"}
 if WHISPER_MODEL not in ALLOWED_MODELS:
     raise ValueError(f"Modelo Whisper no válido: {WHISPER_MODEL}")
 
-print(f"[CONFIG] Device={WHISPER_DEVICE}, Model={WHISPER_MODEL}")
+logger.info(f"[CONFIG] ─── Configuración final ───")
+logger.info(f"[CONFIG] Device  : {WHISPER_DEVICE}")
+logger.info(f"[CONFIG] Modelo  : {WHISPER_MODEL}")
+logger.info(f"[CONFIG] Base    : {get_base_path()}")
+logger.info(f"[CONFIG] Datos   : {get_user_data_dir()}")
+logger.info(f"[CONFIG] PyInstaller frozen: {is_frozen()}")

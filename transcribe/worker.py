@@ -1,5 +1,7 @@
 # transcribe/worker.py
 import threading
+import sys
+import io
 from pathlib import Path
 import whisper
 from pydub import AudioSegment
@@ -80,6 +82,7 @@ def generate_segments_by_duration(file_path, segment_duration_seconds=60):
     """
     duration = get_audio_duration(file_path)
     if duration is None or duration < segment_duration_seconds:
+        logger.info(f"[generate_segments] {Path(file_path).name}: {duration:.1f}s < {segment_duration_seconds}s → sin segmentación")
         return [None]
     
     segments = []
@@ -87,6 +90,7 @@ def generate_segments_by_duration(file_path, segment_duration_seconds=60):
         end = min(start + segment_duration_seconds, duration)
         segments.append((start, end))
     
+    logger.info(f"[generate_segments] {Path(file_path).name}: {duration:.1f}s → {len(segments)} segmentos de {segment_duration_seconds}s")
     return segments if segments else [None]
 
 
@@ -108,34 +112,50 @@ class TranscriptionWorker(threading.Thread):
         return self._cancel_flag.is_set()
 
     def run(self):
+        job_start_time = time.time()
+        logger.info(f"[Worker #{self.worker_id}] ─── INICIO ───────────────────────────────────")
+        logger.info(f"[Worker #{self.worker_id}] Archivo  : {self.job.file_path}")
+        logger.info(f"[Worker #{self.worker_id}] Modelo   : {self.job.model_name} | Device: {self.job.device}")
+        logger.info(f"[Worker #{self.worker_id}] Job ID   : {self.job.job_id}")
         try:
             # Verificar cancelación antes de comenzar
             if self.is_cancelled():
-                self.event_bus.emit(EventType.LOG, f"Tarea cancelada antes de iniciar: {self.job.file_path}")
+                logger.info(f"[Worker #{self.worker_id}] Tarea cancelada antes de iniciar")
+                self.event_bus.emit(EventType.LOG, f"Tarea cancelada antes de iniciar: {self.job.file_path.name}")
                 self.job.update_status("Cancelado", 0.0, 0)
                 self.event_bus.emit(EventType.ERROR, "Tarea cancelada por el usuario")
                 return
                 
             # Validar archivo antes de procesar
+            logger.info(f"[Worker #{self.worker_id}] Validando archivo...")
             validation = validate_audio_file(self.job.file_path)
             if not validation['valid']:
                 error_msg = f"Archivo inválido: {validation['error']}"
+                logger.error(f"[Worker #{self.worker_id}] {error_msg}")
+                self.event_bus.emit(EventType.LOG, f"❌ {error_msg}")
                 self.event_bus.emit(EventType.ERROR, error_msg)
                 self.job.update_status("Error", 0.0, 0)
                 return
+
+            file_duration = validation['duration']
+            channels = validation['channels']
+            frame_rate = validation['frame_rate']
+            logger.info(f"[Worker #{self.worker_id}] Archivo válido: {file_duration:.2f}s, {channels}ch, {frame_rate}Hz")
+            self.event_bus.emit(EventType.LOG, f"📋 Archivo: {self.job.file_path.name} ({file_duration:.1f}s, {channels}ch, {frame_rate}Hz)")
             
-            self.event_bus.emit(EventType.LOG, f"Comenzando transcripción: {self.job.file_path}")
+            self.event_bus.emit(EventType.LOG, f"🎬 Comenzando transcripción: {self.job.file_path.name}")
+            logger.info(f"[Worker #{self.worker_id}] Comenzando transcripción: {self.job.file_path}")
             # Marcar job como iniciado
             try:
                 self.job.start()
             except Exception:
                 pass
 
-            # Obtener duración del archivo (segundos)
-            file_duration = validation['duration']
-
             # Pesos para progreso: carga modelo, guardado, y reparto entre segmentos
             n_segments = len(self.job.segments) or 1
+            seg_list = [f"{s[0]}-{s[1]}s" if s else "completo" for s in self.job.segments]
+            logger.info(f"[Worker #{self.worker_id}] Segmentos ({n_segments}): {seg_list}")
+            self.event_bus.emit(EventType.LOG, f"🔢 {n_segments} segmento(s) a procesar: {', '.join(seg_list)}")
             model_weight = 0.05
             save_weight = 0.05
             remaining = 1.0 - model_weight - save_weight
@@ -149,7 +169,27 @@ class TranscriptionWorker(threading.Thread):
 
             # Cargar modelo una sola vez
             self.event_bus.emit(EventType.LOG, f"Cargando modelo '{self.job.model_name}' en {self.job.device}...")
-            model = whisper.load_model(self.job.model_name, device=self.job.device)
+            _model_load_t0 = time.time()
+            logger.info(f"[Worker #{self.worker_id}] Cargando modelo '{self.job.model_name}' en {self.job.device} (puede descargar si es la primera vez)...")
+            # En el .exe de PyInstaller sys.stdout/stderr son None; tqdm los necesita para
+            # mostrar la barra de descarga del modelo. Si son None, los sustituimos por
+            # un buffer descartable durante la carga para evitar el AttributeError.
+            _stdout_patched = sys.stdout is None
+            _stderr_patched = sys.stderr is None
+            if _stdout_patched:
+                sys.stdout = io.StringIO()
+            if _stderr_patched:
+                sys.stderr = io.StringIO()
+            try:
+                model = whisper.load_model(self.job.model_name, device=self.job.device)
+            finally:
+                if _stdout_patched:
+                    sys.stdout = None
+                if _stderr_patched:
+                    sys.stderr = None
+            _model_load_elapsed = time.time() - _model_load_t0
+            logger.info(f"[Worker #{self.worker_id}] Modelo '{self.job.model_name}' cargado en {_model_load_elapsed:.1f}s")
+            self.event_bus.emit(EventType.LOG, f"✅ Modelo '{self.job.model_name}' listo ({_model_load_elapsed:.1f}s)")
             cumulative += model_weight
 
             # registrar momento en que terminó la carga del modelo (útil para estimar velocidad)
@@ -212,7 +252,9 @@ class TranscriptionWorker(threading.Thread):
                     return
                     
                 seg_info = f"{segment[0]}-{segment[1]}s" if segment else "archivo completo"
+                logger.info(f"[Worker #{self.worker_id}] ── Segmento {idx+1}/{n_segments}: {seg_info}")
                 self.event_bus.emit(EventType.LOG, f"[{self.job.device.upper()}] Procesando segmento {idx+1}/{n_segments} ({seg_info})...")
+                _seg_t0 = time.time()
 
                 seg_weight = per_segment_weight
                 # Preparación (extracción) si aplica
@@ -312,11 +354,12 @@ class TranscriptionWorker(threading.Thread):
                 else:
                     segment_duration = file_duration
 
-                t0 = time.time()
-                # Pasar opciones avanzadas de configuración a Whisper
                 language = getattr(self.job.settings, 'language', None)
                 temperature = getattr(self.job.settings, 'temperature', 0.0)
                 beam_size = getattr(self.job.settings, 'beam_size', 5)
+                logger.info(f"[Worker #{self.worker_id}] Transcribiendo con: lang={language or 'auto'}, temp={temperature}, beam={beam_size}")
+                self.event_bus.emit(EventType.LOG, f"🎙️  Transcribiendo segmento {idx+1}/{n_segments} (lang={language or 'auto'}, temp={temperature}, beam={beam_size})...")
+                t0 = time.time()
                 
                 result = transcribe_with_model(
                     model, 
@@ -327,10 +370,15 @@ class TranscriptionWorker(threading.Thread):
                     beam_size=beam_size
                 )
                 t1 = time.time()
+                _transcribe_elapsed = t1 - t0
 
                 # obtener texto y segmentos del resultado
                 text = result.get("text", "") if isinstance(result, dict) else str(result)
                 whisper_segments = result.get("segments", []) if isinstance(result, dict) else []
+                _word_count = len(text.split()) if text else 0
+                _char_count = len(text) if text else 0
+                logger.info(f"[Worker #{self.worker_id}] Segmento {idx+1} transcrito en {_transcribe_elapsed:.1f}s → {_char_count} chars, {_word_count} palabras, {len(whisper_segments)} subsegmentos Whisper")
+                self.event_bus.emit(EventType.LOG, f"✏️  Segmento {idx+1}/{n_segments}: {_word_count} palabras en {_transcribe_elapsed:.1f}s")
                 
                 # Guardar segmentos de Whisper para timestamps reales
                 if whisper_segments:
@@ -447,10 +495,13 @@ class TranscriptionWorker(threading.Thread):
                     pass
                 self.event_bus.emit(EventType.PROGRESS, min(progress_value, 1.0))
 
+                _seg_elapsed = time.time() - _seg_t0
+                logger.info(f"[Worker #{self.worker_id}] Segmento {idx+1} completado en {_seg_elapsed:.1f}s totales")
                 # limpiar archivo temporal si existió
                 if segment:
                     try:
                         temp_file.unlink(missing_ok=True)
+                        logger.info(f"[Worker #{self.worker_id}] Temporal eliminado: {temp_file}")
                     except Exception:
                         pass
             
@@ -462,8 +513,11 @@ class TranscriptionWorker(threading.Thread):
 
             # Guardar archivo final — emitir progreso parcial durante el guardado
             final_text = "\n".join(results)
-            # Emitir inicio de guardado (parcial)
-            self.event_bus.emit(EventType.LOG, "Guardando transcripción en disco...")
+            _final_words = len(final_text.split()) if final_text else 0
+            _final_chars = len(final_text) if final_text else 0
+            fmt_name = self.job.settings.output_format.name if hasattr(self.job, 'settings') else 'TXT'
+            logger.info(f"[Worker #{self.worker_id}] Texto final: {_final_chars} chars, {_final_words} palabras → guardando como {fmt_name}")
+            self.event_bus.emit(EventType.LOG, f"💾 Guardando transcripción ({fmt_name}) — {_final_words} palabras en total...")
             try:
                 eta = None
                 if cumulative > 0 and self.job.start_time:
@@ -504,28 +558,36 @@ class TranscriptionWorker(threading.Thread):
             except Exception:
                 pass
 
+            _total_elapsed = time.time() - job_start_time
+            logger.info(f"[Worker #{self.worker_id}] ─── DONE ────────────────────────────────────")
+            logger.info(f"[Worker #{self.worker_id}] Tiempo total: {_total_elapsed:.1f}s | Salida: {output_path}")
+            self.event_bus.emit(EventType.LOG, f"✅ Completado en {_total_elapsed:.1f}s → {output_path.name}")
             # Emitir progreso final y DONE
             self.event_bus.emit(EventType.PROGRESS, min(cumulative, 1.0))
             self.event_bus.emit(EventType.DONE, self.job)
 
         except FileNotFoundError as e:
             error_msg = f"Archivo no encontrado: {self.job.file_path}"
-            logger.error(f"[Worker] {error_msg}", exc_info=True)
+            logger.error(f"[Worker #{self.worker_id}] {error_msg}", exc_info=True)
+            self.event_bus.emit(EventType.LOG, f"❌ {error_msg}")
             self.event_bus.emit(EventType.ERROR, error_msg)
             self.job.update_status("Error: Archivo no encontrado", 0.0, 0)
         except PermissionError as e:
             error_msg = f"Sin permisos para acceder al archivo: {self.job.file_path}"
-            logger.error(f"[Worker] {error_msg}", exc_info=True)
+            logger.error(f"[Worker #{self.worker_id}] {error_msg}", exc_info=True)
+            self.event_bus.emit(EventType.LOG, f"❌ {error_msg}")
             self.event_bus.emit(EventType.ERROR, error_msg)
             self.job.update_status("Error: Sin permisos", 0.0, 0)
         except ValueError as e:
             error_msg = f"Error de validación: {str(e)}"
-            logger.error(f"[Worker] {error_msg}", exc_info=True)
+            logger.error(f"[Worker #{self.worker_id}] {error_msg}", exc_info=True)
+            self.event_bus.emit(EventType.LOG, f"❌ {error_msg}")
             self.event_bus.emit(EventType.ERROR, error_msg)
             self.job.update_status(f"Error: {str(e)}", 0.0, 0)
         except Exception as e:
             error_msg = f"Error inesperado: {type(e).__name__}: {str(e)}"
-            logger.error(f"[Worker] {error_msg}", exc_info=True)
+            logger.error(f"[Worker #{self.worker_id}] {error_msg}", exc_info=True)
+            self.event_bus.emit(EventType.LOG, f"❌ Error inesperado: {type(e).__name__}: {str(e)}")
             self.event_bus.emit(EventType.ERROR, error_msg)
             self.job.update_status(f"Error: {type(e).__name__}", 0.0, 0)
 
@@ -533,6 +595,7 @@ class TranscriptionWorker(threading.Thread):
         """Guarda la transcripción en el formato elegido"""
         base_path = Path(self.job.file_path).with_suffix("")
         fmt = self.job.settings.output_format
+        logger.info(f"[Worker #{self.worker_id}] save_transcription: formato={fmt.name}, {len(text)} chars, {len(whisper_segments or [])} segmentos Whisper")
 
         if fmt == OutputFormat.TXT:
             out_file = base_path.with_suffix(".txt")
@@ -566,7 +629,8 @@ class TranscriptionWorker(threading.Thread):
             out_file = base_path.with_suffix(".txt")
             out_file.write_text(text, encoding="utf-8")
 
-        self.event_bus.emit(EventType.LOG, f"Transcripción guardada en: {out_file}")
+        logger.info(f"[Worker #{self.worker_id}] Archivo guardado: {out_file}")
+        self.event_bus.emit(EventType.LOG, f"📄 Transcripción guardada: {out_file}")
         return out_file
     
     def _format_timestamp_srt(self, seconds: float) -> str:

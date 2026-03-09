@@ -21,6 +21,10 @@ logger.info("="*70)
 logger.info("TRANSCRIPTOR IA - INICIANDO APLICACION")
 logger.info(f"Log file: {log_file}")
 logger.info("="*70)
+logger.info(f"Python     : {sys.version}")
+logger.info(f"Plataforma : {sys.platform}")
+logger.info(f"Ejecutable : {sys.executable}")
+logger.info(f"Argv       : {sys.argv}")
 
 # Importante: importar app_config PRIMERO para configurar FFmpeg
 import app_config
@@ -55,6 +59,7 @@ if __name__ == "__main__":
     try:
         # Verificar ffmpeg antes de iniciar GUI
         verify_ffmpeg()
+        logger.info(f"[INIT] WHISPER_DEVICE={app_config.WHISPER_DEVICE} | WHISPER_MODEL={app_config.WHISPER_MODEL}")
         
         logger.info("Creando ventana principal...")
         root = tk.Tk()

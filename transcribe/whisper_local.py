@@ -4,6 +4,7 @@ from pathlib import Path
 from pydub import AudioSegment
 from typing import Optional
 import logging
+import time
 import os
 
 # Configurar logging
@@ -130,6 +131,7 @@ def transcribe_file(model_name: str, device: str, file_path: str, segment: tuple
         # Transcribir
         print(f"Transcribiendo: {file_to_transcribe}")
         logger.info(f"[transcribe_file] Iniciando transcripcion de: {file_to_transcribe}")
+        logger.info(f"[transcribe_file] Opciones: lang={language or 'auto'}, temp={temperature}, beam={beam_size}")
         
         # Construir opciones de transcripción
         transcribe_options = {}
@@ -140,9 +142,11 @@ def transcribe_file(model_name: str, device: str, file_path: str, segment: tuple
         if beam_size is not None:
             transcribe_options['beam_size'] = beam_size
         
+        _t0 = time.time()
         result = model.transcribe(file_to_transcribe, **transcribe_options)
+        _elapsed = time.time() - _t0
         text = result.get("text", "")
-        logger.info(f"[transcribe_file] Transcripcion completada, longitud: {len(text)} caracteres")
+        logger.info(f"[transcribe_file] Transcripción completada en {_elapsed:.1f}s: {len(text)} chars, {len(text.split())} palabras")
 
         # Limpiar archivo temporal si existe
         if temp_file:
@@ -233,6 +237,7 @@ def transcribe_with_model(model, file_path: str, segment: Optional[tuple] = None
             logger.info(f"[transcribe_with_model] Usando archivo completo")
 
         logger.info(f"[transcribe_with_model] Transcribiendo: {file_to_transcribe}")
+        logger.info(f"[transcribe_with_model] Opciones: lang={language or 'auto'}, temp={temperature}, beam={beam_size}")
         
         # Construir opciones de transcripción
         transcribe_options = {}
@@ -243,8 +248,12 @@ def transcribe_with_model(model, file_path: str, segment: Optional[tuple] = None
         if beam_size is not None:
             transcribe_options['beam_size'] = beam_size
         
+        _t0 = time.time()
         result = model.transcribe(file_to_transcribe, **transcribe_options)
-        logger.info(f"[transcribe_with_model] Transcripcion completada")
+        _elapsed = time.time() - _t0
+        _text = result.get('text', '') if isinstance(result, dict) else str(result)
+        _segs = len(result.get('segments', [])) if isinstance(result, dict) else 0
+        logger.info(f"[transcribe_with_model] Transcripción completada en {_elapsed:.1f}s: {len(_text)} chars, {len(_text.split())} palabras, {_segs} subsegmentos")
 
         if temp_file:
             logger.info(f"[transcribe_with_model] Limpiando temporal: {temp_file}")
