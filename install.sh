@@ -5,8 +5,10 @@
 #
 # Uso:
 #   bash install.sh              # Instalacion normal
+#   bash install.sh --compile    # Instalacion + compilacion con PyInstaller
 #   bash install.sh --force      # Fuerza reinstalacion del venv
 #   bash install.sh --cpu        # Fuerza uso de CPU aunque haya GPU
+#   bash install.sh --compile-only [--onefile] [--console] [--clean]
 
 set -euo pipefail
 
@@ -15,15 +17,32 @@ set -euo pipefail
 # ─────────────────────────────────────────
 FORCE_REINSTALL=false
 FORCE_CPU=false
+COMPILE=false
+COMPILE_ONLY=false
+ONEFILE=false
+SHOW_CONSOLE=false
+CLEAN_BUILD=false
 
 for arg in "$@"; do
     case "$arg" in
         --force) FORCE_REINSTALL=true ;;
         --cpu)   FORCE_CPU=true ;;
+        --compile) COMPILE=true ;;
+        --compile-only) COMPILE_ONLY=true ;;
+        --onefile) ONEFILE=true ;;
+        --console) SHOW_CONSOLE=true ;;
+        --clean) CLEAN_BUILD=true ;;
         --help)
-            echo "Uso: bash install.sh [--force] [--cpu]"
+            echo "Uso: bash install.sh [--force] [--cpu] [--compile]"
             echo "  --force   Eliminar y recrear el entorno virtual"
             echo "  --cpu     Forzar instalacion CPU aunque haya GPU/MPS"
+            echo "  --compile Instalar y compilar con PyInstaller al finalizar"
+            echo ""
+            echo "Opciones de compilacion:"
+            echo "  --compile-only  Solo compila (requiere venv ya instalado)"
+            echo "  --onefile       Genera un binario unico (mas lento en arranque)"
+            echo "  --console       Muestra consola en el binario compilado"
+            echo "  --clean         Limpia build/ y dist/ antes de compilar"
             echo ""
             echo "Hardware soportado:"
             echo "  Linux  : GPU NVIDIA (cu128/cu124/cu121) o CPU"
@@ -31,6 +50,10 @@ for arg in "$@"; do
             exit 0 ;;
     esac
 done
+
+if [[ "$COMPILE_ONLY" == true ]]; then
+    COMPILE=true
+fi
 
 # ─────────────────────────────────────────
 # RUTAS
@@ -171,7 +194,8 @@ update_pip() {
     section "ACTUALIZANDO HERRAMIENTAS PIP"
     log INFO "Actualizando pip, setuptools y wheel..."
     retry 3 5 "Actualizacion de pip" \
-        python -m pip install --upgrade pip setuptools wheel --quiet
+        # torch 2.12.1 requiere setuptools<82; evitar conflictos de dependencias.
+        python -m pip install --upgrade pip "setuptools<82" wheel --quiet
     log SUCCESS "$(python -m pip --version)"
 }
 
@@ -413,6 +437,7 @@ install_core_dependencies() {
         "python-docx:docx"
         "odfpy:odf"
         "srt:srt"
+        "tkinterdnd2:tkinterdnd2"
     )
 
     local failed_critical=()
@@ -769,6 +794,239 @@ show_summary() {
 }
 
 # ─────────────────────────────────────────
+# COMPILACION (PYINSTALLER)
+# ─────────────────────────────────────────
+install_pyinstaller() {
+    section "VERIFICANDO PYINSTALLER"
+
+    if python -c "import pyinstaller; print(pyinstaller.__version__)" >/dev/null 2>&1; then
+        local version
+        version="$(python -c "import pyinstaller; print(pyinstaller.__version__)" 2>/dev/null || echo "?")"
+        log INFO "PyInstaller ya instalado (version: $version)"
+        return 0
+    fi
+
+    log INFO "Instalando PyInstaller..."
+    retry 2 10 "Instalacion de PyInstaller" \
+        python -m pip install --upgrade pyinstaller --quiet
+    log SUCCESS "PyInstaller instalado correctamente"
+}
+
+clean_old_build() {
+    section "LIMPIANDO COMPILACIONES ANTERIORES"
+    if [[ -d "$SCRIPT_DIR/dist" ]]; then
+        rm -rf "$SCRIPT_DIR/dist"
+        log INFO "Eliminado: dist/"
+    fi
+    if [[ -d "$SCRIPT_DIR/build" ]]; then
+        rm -rf "$SCRIPT_DIR/build"
+        log INFO "Eliminado: build/"
+    fi
+    log SUCCESS "Limpieza completada"
+}
+
+build_executable() {
+    section "INICIANDO COMPILACION A EJECUTABLE"
+
+    local app_name="TranscriptorIA"
+    local add_data_sep=":"
+
+    local args=(
+        "--name=$app_name"
+        "--noconfirm"
+    )
+
+    if [[ "$ONEFILE" == true ]]; then
+        args+=("--onefile")
+        log INFO "Modo: Un solo binario"
+    else
+        args+=("--onedir")
+        log INFO "Modo: Directorio con binario y dependencias"
+    fi
+
+    if [[ "$SHOW_CONSOLE" == true ]]; then
+        args+=("--console")
+        log INFO "Consola: Visible"
+    else
+        args+=("--windowed")
+        log INFO "Consola: Oculta (GUI)"
+    fi
+
+    # Recursos necesarios para ejecución en binario
+    if [[ -d "$SCRIPT_DIR/ffmpeg" ]]; then
+        args+=("--add-data=$SCRIPT_DIR/ffmpeg${add_data_sep}ffmpeg")
+    fi
+    if [[ -f "$SCRIPT_DIR/.env" ]]; then
+        args+=("--add-data=$SCRIPT_DIR/.env${add_data_sep}.")
+    fi
+
+    # Assets de Whisper
+    local whisper_assets
+    whisper_assets="$(python - <<'PYEOF'
+import os
+try:
+    import whisper
+    base = os.path.dirname(whisper.__file__)
+    assets = os.path.join(base, 'assets')
+    print(assets if os.path.isdir(assets) else '')
+except Exception:
+    print('')
+PYEOF
+)"
+    if [[ -n "$whisper_assets" ]]; then
+        args+=("--add-data=$whisper_assets${add_data_sep}whisper/assets")
+        log INFO "Assets de Whisper encontrados"
+    fi
+
+    local hidden_imports=(
+        whisper torch torchaudio torchvision tkinter tkinterdnd2 pydub numpy tqdm dotenv docx odf srt ffmpeg
+        numba llvmlite numba.core numba.core.typing numba.core.typing.typeof
+    )
+    local exclude_modules=(matplotlib pytest IPython jupyter)
+
+    for mod in "${hidden_imports[@]}"; do
+        args+=("--hidden-import=$mod")
+    done
+    for mod in "${exclude_modules[@]}"; do
+        args+=("--exclude-module=$mod")
+    done
+
+    args+=("$SCRIPT_DIR/main.py")
+
+    log INFO "Ejecutando PyInstaller..."
+    pyinstaller "${args[@]}"
+    log SUCCESS "PyInstaller completado exitosamente"
+}
+
+test_compiled_executable() {
+    local exe_path
+    if [[ "$ONEFILE" == true ]]; then
+        exe_path="$SCRIPT_DIR/dist/TranscriptorIA"
+    else
+        exe_path="$SCRIPT_DIR/dist/TranscriptorIA/TranscriptorIA"
+    fi
+
+    log INFO "Verificando binario compilado..."
+    if [[ ! -f "$exe_path" ]]; then
+        log ERROR "No se encontro el binario esperado: $exe_path"
+        return 1
+    fi
+
+    chmod +x "$exe_path" 2>/dev/null || true
+    local size_mb
+    size_mb="$(du -m "$exe_path" | awk '{print $1}')"
+    log SUCCESS "Binario creado: $exe_path (${size_mb} MB)"
+    return 0
+}
+
+create_launcher() {
+    # Equivalente funcional al acceso directo de Windows, usando script lanzador
+    local launcher="$SCRIPT_DIR/TranscriptorIA.sh"
+    local target
+    if [[ "$ONEFILE" == true ]]; then
+        target="$SCRIPT_DIR/dist/TranscriptorIA"
+    else
+        target="$SCRIPT_DIR/dist/TranscriptorIA/TranscriptorIA"
+    fi
+
+    cat > "$launcher" <<EOF
+#!/usr/bin/env bash
+set -e
+"$target" "\$@"
+EOF
+    chmod +x "$launcher"
+    log SUCCESS "Lanzador creado: $launcher"
+}
+
+create_desktop_entry() {
+    # Crea acceso directo .desktop en Linux (menu y, si existe, escritorio)
+    if [[ "$OSTYPE" != "linux-gnu"* ]]; then
+        return 0
+    fi
+
+    local launcher="$SCRIPT_DIR/TranscriptorIA.sh"
+    if [[ ! -f "$launcher" ]]; then
+        log WARN "No se puede crear .desktop: lanzador no encontrado"
+        return 1
+    fi
+
+    local app_dir="$HOME/.local/share/applications"
+    local desktop_file="$app_dir/transcriptor-ia.desktop"
+    local desktop_dir="$HOME/Desktop"
+    local desktop_copy="$desktop_dir/TranscriptorIA.desktop"
+    local icon_value="audio-x-generic"
+
+    # Si existe icono PNG local, usarlo
+    if [[ -f "$SCRIPT_DIR/icon.png" ]]; then
+        icon_value="$SCRIPT_DIR/icon.png"
+    fi
+
+    mkdir -p "$app_dir"
+
+    cat > "$desktop_file" <<EOF
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Transcriptor IA
+Comment=Transcripcion local de audio y video con OpenAI Whisper
+Exec="$launcher" %F
+Icon=$icon_value
+Terminal=false
+Categories=AudioVideo;Utility;
+MimeType=audio/mpeg;audio/mp3;audio/wav;audio/x-wav;audio/flac;audio/ogg;audio/opus;audio/mp4;audio/x-m4a;audio/aac;audio/x-aiff;audio/amr;audio/ac3;video/mp4;video/quicktime;video/x-matroska;video/x-msvideo;video/x-ms-wmv;video/x-flv;video/webm;video/mpeg;video/3gpp;video/mp2t;
+StartupNotify=true
+EOF
+
+    chmod +x "$desktop_file" 2>/dev/null || true
+    log SUCCESS "Archivo .desktop creado: $desktop_file"
+
+    # Copia opcional al escritorio del usuario
+    if [[ -d "$desktop_dir" ]]; then
+        cp "$desktop_file" "$desktop_copy"
+        chmod +x "$desktop_copy" 2>/dev/null || true
+        log SUCCESS "Acceso directo en Escritorio: $desktop_copy"
+    fi
+
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database "$app_dir" >/dev/null 2>&1 || true
+    fi
+}
+
+start_compilation() {
+    local compile_start
+    compile_start="$(date +%s)"
+
+    install_pyinstaller
+    if [[ "$CLEAN_BUILD" == true ]]; then
+        clean_old_build
+    fi
+    build_executable
+
+    if test_compiled_executable; then
+        create_launcher
+        create_desktop_entry || true
+        local compile_end duration
+        compile_end="$(date +%s)"
+        duration=$((compile_end - compile_start))
+        section "COMPILACION COMPLETADA CON EXITO"
+        log SUCCESS "Duracion compilacion: ${duration}s"
+        if [[ "$ONEFILE" == true ]]; then
+            log INFO "Ejecutar: $SCRIPT_DIR/dist/TranscriptorIA"
+        else
+            log INFO "Ejecutar: $SCRIPT_DIR/dist/TranscriptorIA/TranscriptorIA"
+        fi
+        log INFO "O usar lanzador: $SCRIPT_DIR/TranscriptorIA.sh"
+        if [[ "$OSTYPE" == "linux-gnu"* ]]; then
+            log INFO "Atajo Linux: ~/.local/share/applications/transcriptor-ia.desktop"
+        fi
+        return 0
+    fi
+
+    log ERROR "La compilacion no produjo un binario valido"
+    return 1
+}
+
+# ─────────────────────────────────────────
 # MAIN
 # ─────────────────────────────────────────
 main() {
@@ -781,6 +1039,21 @@ main() {
     } >> "$LOG_FILE"
 
     check_internet || true   # Advertencia, no fatal
+
+    if [[ "$COMPILE_ONLY" == true ]]; then
+        section "MODO SOLO COMPILACION"
+        if [[ ! -x "$VENV_DIR/bin/python" ]]; then
+            log ERROR "No existe entorno virtual en $VENV_DIR. Ejecuta primero: bash install.sh"
+            exit 1
+        fi
+        # shellcheck disable=SC1091
+        source "$VENV_DIR/bin/activate"
+        if start_compilation; then
+            exit 0
+        else
+            exit 1
+        fi
+    fi
 
     # 1. Python
     check_python
@@ -819,6 +1092,13 @@ main() {
     else
         show_summary false
         exit 1
+    fi
+
+    if [[ "$COMPILE" == true ]]; then
+        if ! start_compilation; then
+            log ERROR "Instalacion OK, pero compilacion fallida"
+            exit 1
+        fi
     fi
 }
 

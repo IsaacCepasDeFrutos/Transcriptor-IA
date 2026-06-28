@@ -7,6 +7,12 @@ import threading
 import json
 import subprocess
 import sys
+from urllib.parse import unquote, urlparse
+
+try:
+    from tkinterdnd2 import DND_FILES
+except Exception:
+    DND_FILES = None
 
 from transcribe.settings import TranscriptionSettings, OutputFormat, TranscriptStyle
 from transcribe.job import TranscriptionJob
@@ -204,7 +210,7 @@ class ConfigDialog(tk.Toplevel):
 
 
 class TranscriptorGUI:
-    def __init__(self, root):
+    def __init__(self, root, startup_paths=None):
         self.root = root
         self.root.title("Transcriptor IA")
         self.root.geometry("1100x750")
@@ -237,6 +243,7 @@ class TranscriptorGUI:
         self.processing = False
         self.current_job = None
         self.current_worker = None  # Mantener referencia al worker actual para cancelación
+        self._startup_paths = list(startup_paths or [])
         
         # Extensiones multimedia soportadas (audio y video populares)
         self.AUDIO_EXTENSIONS = {
@@ -253,7 +260,220 @@ class TranscriptorGUI:
         self.executor = ThreadPoolExecutor(max_workers=1)
 
         self._build_ui()
+        self._setup_drag_and_drop()
+        self._enqueue_startup_inputs()
         self._poll_events()
+
+    def _set_drop_zone_state(self, active: bool):
+        """Actualiza el estilo visual de la zona de drop."""
+        if not hasattr(self, 'drop_target_widget'):
+            return
+
+        if active:
+            self.drop_target_widget.configure(
+                bg='#e3f2fd',
+                highlightthickness=2,
+                highlightbackground=COLORS['accent_light']
+            )
+            if hasattr(self, 'drop_hint_label'):
+                self.drop_hint_label.configure(
+                    text="🧲 Suelta aquí archivos o carpetas para agregarlos a la cola",
+                    fg=COLORS['accent']
+                )
+        else:
+            self.drop_target_widget.configure(
+                bg=COLORS['bg_card'],
+                highlightthickness=1,
+                highlightbackground=COLORS['border']
+            )
+            if hasattr(self, 'drop_hint_label'):
+                self.drop_hint_label.configure(
+                    text="Tip: también puedes arrastrar y soltar archivos/carpeta",
+                    fg=COLORS['text_secondary']
+                )
+
+    def _setup_drag_and_drop(self):
+        """Activa arrastrar/soltar si tkinterdnd2 está disponible."""
+        if DND_FILES is None:
+            logger.info("[GUI] Drag & Drop no disponible: falta tkinterdnd2")
+            return
+
+        if not hasattr(self.root, 'drop_target_register') or not hasattr(self.root, 'dnd_bind'):
+            logger.info("[GUI] Drag & Drop no disponible: root sin soporte DnD")
+            return
+
+        try:
+            self.root.drop_target_register(DND_FILES)
+            self.root.dnd_bind('<<DropEnter>>', self._on_drop_enter)
+            self.root.dnd_bind('<<DropLeave>>', self._on_drop_leave)
+            self.root.dnd_bind('<<DropPosition>>', self._on_drop_position)
+            self.root.dnd_bind('<<Drop>>', self._on_drop_files)
+            self.log("🧲 Arrastra y suelta archivos/carpetas en la ventana para agregarlos a la cola")
+            logger.info("[GUI] Drag & Drop habilitado")
+        except Exception as e:
+            logger.warning(f"[GUI] No se pudo habilitar Drag & Drop: {e}")
+
+    def _on_drop_enter(self, event):
+        self._set_drop_zone_state(True)
+        return getattr(event, 'action', 'copy')
+
+    def _on_drop_position(self, event):
+        return getattr(event, 'action', 'copy')
+
+    def _on_drop_leave(self, event):
+        self._set_drop_zone_state(False)
+        return getattr(event, 'action', 'copy')
+
+    def _parse_drop_data(self, data: str):
+        """Convierte `event.data` de tkdnd en lista de rutas."""
+        if not data:
+            return []
+
+        try:
+            items = list(self.root.tk.splitlist(data))
+        except Exception:
+            items = [data]
+
+        parsed = []
+        for item in items:
+            if not item:
+                continue
+            # Limpieza típica de tkdnd: llaves alrededor de rutas con espacios
+            if item.startswith('{') and item.endswith('}'):
+                item = item[1:-1]
+            parsed.append(item)
+        return parsed
+
+    def _on_drop_files(self, event):
+        """Maneja archivos/carpetas soltados sobre la ventana principal."""
+        self._set_drop_zone_state(False)
+        paths = self._parse_drop_data(getattr(event, 'data', ''))
+        if not paths:
+            return
+
+        added_count, invalid_files, unsupported_files = self._enqueue_paths(paths, interactive=False)
+
+        if added_count > 0:
+            self.log(f"📥 Drop: {added_count} archivo(s) agregado(s) a la cola")
+        if unsupported_files:
+            self.log(f"⚠️ Drop: {len(unsupported_files)} archivo(s) omitido(s) por formato")
+        if invalid_files:
+            self.log(f"⚠️ Drop: {len(invalid_files)} archivo(s) inválido(s)")
+        return getattr(event, 'action', 'copy')
+
+    def _enqueue_startup_inputs(self):
+        """Agrega a la cola el array de rutas recibido al arrancar la app."""
+        args = list(self._startup_paths)
+        if not args:
+            args = [a for a in sys.argv[1:] if a and not a.startswith('-')]
+        if not args:
+            return
+
+        args = [self._normalize_input_path(a) for a in args]
+        args = [a for a in args if a]
+        if not args:
+            return
+
+        self.log(f"📥 Recibidos {len(args)} elemento(s) desde apertura del sistema")
+        added_count, invalid_files, unsupported_files = self._enqueue_paths(args, interactive=False)
+
+        if added_count > 0:
+            self.log(f"✅ Auto-cola: {added_count} archivo(s) listo(s) para transcribir")
+
+        if unsupported_files:
+            self.log(f"⚠️ Omitidos {len(unsupported_files)} archivo(s) por extensión no soportada")
+        if invalid_files:
+            self.log(f"⚠️ Omitidos {len(invalid_files)} archivo(s) inválido(s)")
+
+    def _enqueue_paths(self, paths, interactive=True):
+        """Agrega una lista de rutas (archivos o carpetas) a la cola.
+
+        Retorna: (added_count, invalid_files, unsupported_files)
+        invalid_files: [(name, error)]
+        unsupported_files: [name]
+        """
+        added_count = 0
+        invalid_files = []
+        unsupported_files = []
+
+        from transcribe.worker import validate_audio_file
+
+        for raw_path in paths:
+            normalized_path = self._normalize_input_path(raw_path)
+            if not normalized_path:
+                continue
+            path_obj = Path(normalized_path)
+
+            if path_obj.is_file():
+                if path_obj.suffix.lower() not in self.AUDIO_EXTENSIONS:
+                    unsupported_files.append(path_obj.name)
+                    continue
+
+                validation = validate_audio_file(path_obj)
+                if validation['valid']:
+                    file_str = str(path_obj)
+                    if file_str not in self.queue:
+                        self.queue.append(file_str)
+                        self._add_to_queue_table(file_str, duration=validation['duration'])
+                        added_count += 1
+                else:
+                    invalid_files.append((path_obj.name, validation['error']))
+                continue
+
+            if path_obj.is_dir():
+                files = self._find_audio_files(str(path_obj))
+                for file_path in files:
+                    validation = validate_audio_file(file_path)
+                    if validation['valid']:
+                        if file_path not in self.queue:
+                            self.queue.append(file_path)
+                            self._add_to_queue_table(file_path, duration=validation['duration'])
+                            added_count += 1
+                    else:
+                        invalid_files.append((Path(file_path).name, validation['error']))
+                continue
+
+            # Ruta inexistente o no válida
+            invalid_files.append((str(path_obj), "Ruta no válida o inexistente"))
+
+        if added_count > 0:
+            self._update_queue_label()
+
+        if interactive and invalid_files:
+            invalid_list = "\n".join([f"- {name}: {error}" for name, error in invalid_files[:3]])
+            if len(invalid_files) > 3:
+                invalid_list += f"\n... y {len(invalid_files) - 3} más"
+            messagebox.showwarning("Archivos inválidos omitidos", 
+                                 f"Los siguientes archivos no pudieron validarse:\n\n{invalid_list}")
+
+        return added_count, invalid_files, unsupported_files
+
+    def _normalize_input_path(self, raw_path):
+        """Normaliza rutas recibidas por CLI/Drop (comillas, llaves y file://)."""
+        if raw_path is None:
+            return None
+
+        p = str(raw_path).strip()
+        if not p:
+            return None
+
+        # Formato de tkdnd para paths con espacios
+        if p.startswith('{') and p.endswith('}'):
+            p = p[1:-1]
+
+        # Comillas envolventes
+        if (p.startswith('"') and p.endswith('"')) or (p.startswith("'") and p.endswith("'")):
+            p = p[1:-1]
+
+        # URL tipo file:///...
+        if p.lower().startswith('file://'):
+            parsed = urlparse(p)
+            p = unquote(parsed.path)
+            # En Windows file:///C:/... -> /C:/...
+            if sys.platform.startswith('win') and len(p) >= 3 and p[0] == '/' and p[2] == ':':
+                p = p[1:]
+
+        return p.strip()
 
     def _build_ui(self):
         main = tk.Frame(self.root, bg=COLORS['bg_main'])
@@ -285,10 +505,10 @@ class TranscriptorGUI:
         content = tk.Frame(main, bg=COLORS['bg_main'])
         content.pack(fill='both', expand=True, padx=16, pady=16)
         
-        # INPUT CARD
+        # INPUT CARD (entrada manual)
         input_card = tk.Frame(content, bg=COLORS['bg_card'], relief='flat')
         input_card.pack(fill='x', pady=(0, 12))
-        input_card.configure(highlightthickness=0)
+        input_card.configure(highlightthickness=1, highlightbackground=COLORS['border'])
         
         input_inner = tk.Frame(input_card, bg=COLORS['bg_card'])
         input_inner.pack(side='top', fill='both', expand=True, padx=16, pady=14)
@@ -340,13 +560,23 @@ class TranscriptorGUI:
         # STATE TABLE CARD
         table_card = tk.Frame(content, bg=COLORS['bg_card'], relief='flat')
         table_card.pack(fill='both', expand=True, pady=(0, 12))
-        table_card.configure(highlightthickness=0)
+        table_card.configure(highlightthickness=1, highlightbackground=COLORS['border'])
+        self.drop_target_widget = table_card
         
         table_label = tk.Frame(table_card, bg=COLORS['bg_card'])
         table_label.pack(fill='x', padx=16, pady=(12, 8))
         
         tk.Label(table_label, text="Estado de Transcripciones", font=('Segoe UI', 9, 'bold'),
                 bg=COLORS['bg_card'], fg=COLORS['text_primary']).pack(anchor='w')
+
+        self.drop_hint_label = tk.Label(
+            table_label,
+            text="Tip: arrastra y suelta aquí archivos/carpetas para añadir a la cola",
+            font=('Segoe UI', 8),
+            bg=COLORS['bg_card'],
+            fg=COLORS['text_secondary']
+        )
+        self.drop_hint_label.pack(anchor='e')
         
         table_inner = tk.Frame(table_card, bg=COLORS['bg_card'])
         table_inner.pack(fill='both', expand=True, padx=16, pady=(0, 14))
@@ -480,73 +710,25 @@ class TranscriptorGUI:
         if not path:
             messagebox.showwarning("Advertencia", "Selecciona un archivo o carpeta primero.")
             return
-        
+
         path_obj = Path(path)
-        added_count = 0
-        invalid_files = []
-        
-        # Si es un archivo
-        if path_obj.is_file():
-            if path_obj.suffix.lower() in self.AUDIO_EXTENSIONS:
-                # Validar archivo antes de agregar
-                from transcribe.worker import validate_audio_file
-                validation = validate_audio_file(path_obj)
-                if validation['valid']:
-                    if str(path_obj) not in self.queue:
-                        self.queue.append(str(path_obj))
-                        self._add_to_queue_table(str(path_obj), duration=validation['duration'])
-                        added_count = 1
-                        self.log(f"📄 Se agregó: {path_obj.name}")
-                else:
-                    messagebox.showerror("Archivo inválido", 
-                                       f"El archivo no pudo validarse:\n{validation['error']}")
-                    return
-            else:
-                messagebox.showwarning("Advertencia", f"Archivo no soportado: {path_obj.suffix}")
-                return
-        
-        # Si es una carpeta
-        elif path_obj.is_dir():
-            files = self._find_audio_files(path)
-            if not files:
-                messagebox.showinfo("Info", "No se encontraron archivos de audio/video en la carpeta.")
-                return
-            
-            # Validar cada archivo
-            from transcribe.worker import validate_audio_file
-            nuevos = []
-            for file_path in files:
-                validation = validate_audio_file(file_path)
-                if validation['valid']:
-                    if file_path not in self.queue:
-                        self.queue.append(file_path)
-                        self._add_to_queue_table(file_path, duration=validation['duration'])
-                        added_count += 1
-                        nuevos.append(file_path)
-                else:
-                    invalid_files.append((Path(file_path).name, validation['error']))
-            
-            # Mostrar advertencia sobre archivos inválidos
-            if invalid_files:
-                invalid_list = "\n".join([f"- {name}: {error}" for name, error in invalid_files[:3]])
-                if len(invalid_files) > 3:
-                    invalid_list += f"\n... y {len(invalid_files) - 3} más"
-                messagebox.showwarning("Archivos inválidos omitidos", 
-                                     f"Los siguientes archivos no pudieron validarse:\n\n{invalid_list}")
-            
-            if nuevos:
-                self.log(f"📂 Se agregaron {added_count} archivo(s) válido(s) de la carpeta")
-            else:
-                self.log("ℹ️ Todos los archivos de la carpeta ya estaban en la cola o son inválidos.")
-        
-        else:
+        if not path_obj.exists():
             messagebox.showwarning("Advertencia", "La ruta no existe o no es válida.")
             return
-        
+
+        added_count, invalid_files, unsupported_files = self._enqueue_paths([path], interactive=True)
+
+        if path_obj.is_file() and path_obj.suffix.lower() not in self.AUDIO_EXTENSIONS:
+            messagebox.showwarning("Advertencia", f"Archivo no soportado: {path_obj.suffix}")
+            return
+
         if added_count > 0:
+            if path_obj.is_file():
+                self.log(f"📄 Se agregó: {path_obj.name}")
+            else:
+                self.log(f"📂 Se agregaron {added_count} archivo(s) válido(s) de la carpeta")
             self.folder_entry.delete(0, tk.END)
-            self._update_queue_label()
-        elif not invalid_files:
+        elif not invalid_files and not unsupported_files:
             messagebox.showinfo("Info", "Los archivos seleccionados ya estaban en la cola.")
     
     def _add_to_queue_table(self, file_path, duration=None):

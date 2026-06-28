@@ -311,7 +311,8 @@ function Update-PipTools {
     
     try {
         Invoke-WithRetry -OperationName "Actualizacion de pip" -ScriptBlock {
-            python -m pip install --upgrade pip setuptools wheel --quiet --no-warn-script-location
+            # torch 2.12.1 requiere setuptools<82; evitar conflictos de dependencias.
+            python -m pip install --upgrade pip "setuptools<82" wheel --quiet --no-warn-script-location
         }
         
         $pipVersion = python -m pip --version
@@ -387,7 +388,8 @@ function Install-CoreDependencies {
         @{Package = "pydub"; Import = "pydub"; Critical = $false},  # Warning esperado sobre FFmpeg
         @{Package = "python-docx"; Import = "docx"; Critical = $true},
         @{Package = "odfpy"; Import = "odf"; Critical = $true},
-        @{Package = "srt"; Import = "srt"; Critical = $true}
+        @{Package = "srt"; Import = "srt"; Critical = $true},
+        @{Package = "tkinterdnd2"; Import = "tkinterdnd2"; Critical = $false}
     )
     
     $failedPackages = @()
@@ -1294,6 +1296,7 @@ function Build-Executable {
         "torchaudio", 
         "torchvision", 
         "tkinter", 
+        "tkinterdnd2",
         "pydub", 
         "numpy", 
         "tqdm", 
@@ -1417,6 +1420,7 @@ function Start-Compilation {
             
             # Crear acceso directo en la raiz del proyecto
             Create-Shortcut -OneFile $OneFile
+            Register-ContextMenu -OneFile $OneFile
             
             return $true
         } else {
@@ -1461,6 +1465,55 @@ function Create-Shortcut {
         
     } catch {
         Write-Log "No se pudo crear el acceso directo: $_" -Level WARN
+    }
+}
+
+function Register-ContextMenu {
+    param([bool]$OneFile)
+
+    try {
+        $exePath = if ($OneFile) {
+            "$PSScriptRoot\dist\TranscriptorIA.exe"
+        } else {
+            "$PSScriptRoot\dist\TranscriptorIA\TranscriptorIA.exe"
+        }
+
+        if (-not (Test-Path $exePath)) {
+            Write-Log "No se registró menú contextual: ejecutable no encontrado en $exePath" -Level WARN
+            return
+        }
+
+        # Mismos formatos soportados por la app
+        $extensions = @(
+            '.wav', '.mp3', '.m4a', '.aac', '.flac', '.ogg', '.opus', '.wma', '.aiff', '.aif',
+            '.amr', '.ac3', '.mka', '.mpa', '.mp2', '.caf',
+            '.mp4', '.m4v', '.mov', '.mkv', '.avi', '.wmv', '.flv', '.webm', '.mpeg', '.mpg',
+            '.3gp', '.3g2', '.ts', '.m2ts', '.mts'
+        )
+
+        $launcherScript = "$PSScriptRoot\OpenWithTranscriptorIA.ps1"
+        if (-not (Test-Path $launcherScript)) {
+            Write-Log "No se registró menú contextual: faltó el lanzador $launcherScript" -Level WARN
+            return
+        }
+
+        foreach ($ext in $extensions) {
+            $menuKey = "HKCU:\Software\Classes\SystemFileAssociations\$ext\shell\TranscriptorIA"
+            $cmdKey = "$menuKey\command"
+
+            New-Item -Path $menuKey -Force | Out-Null
+            New-Item -Path $cmdKey -Force | Out-Null
+
+            Set-ItemProperty -Path $menuKey -Name 'MUIVerb' -Value 'Abrir con Transcriptor IA' -Type String
+            Set-ItemProperty -Path $menuKey -Name 'Icon' -Value $exePath -Type String
+            Set-ItemProperty -Path $menuKey -Name 'MultiSelectModel' -Value 'Player' -Type String
+            # Explorer puede lanzar una vez por archivo; el lanzador agrega rutas y abre una sola app.
+            Set-Item -Path $cmdKey -Value "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$launcherScript`" `"%1`""
+        }
+
+        Write-Log "Menú contextual registrado para formatos multimedia soportados (usuario actual)" -Level SUCCESS
+    } catch {
+        Write-Log "No se pudo registrar el menú contextual: $_" -Level WARN
     }
 }
 

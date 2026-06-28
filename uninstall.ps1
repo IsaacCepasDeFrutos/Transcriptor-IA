@@ -163,6 +163,99 @@ function Remove-ConfigurationFiles {
     }
 }
 
+function Remove-ContextMenuEntries {
+    Write-Section "ELIMINANDO MENU CONTEXTUAL DE WINDOWS"
+
+    $extensions = @(
+        '.wav', '.mp3', '.m4a', '.aac', '.flac', '.ogg', '.opus', '.wma', '.aiff', '.aif',
+        '.amr', '.ac3', '.mka', '.mpa', '.mp2', '.caf',
+        '.mp4', '.m4v', '.mov', '.mkv', '.avi', '.wmv', '.flv', '.webm', '.mpeg', '.mpg',
+        '.3gp', '.3g2', '.ts', '.m2ts', '.mts'
+    )
+
+    $removed = 0
+    foreach ($ext in $extensions) {
+        $menuKey = "HKCU:\Software\Classes\SystemFileAssociations\$ext\shell\TranscriptorIA"
+        if (Test-Path $menuKey) {
+            try {
+                Remove-Item -Path $menuKey -Recurse -Force -ErrorAction Stop
+                $removed++
+            } catch {
+                Write-Log "No se pudo eliminar entrada contextual para $ext : $($_.Exception.Message)" -Level WARN
+            }
+        }
+    }
+
+    if ($removed -gt 0) {
+        Write-Log "Entradas de menú contextual eliminadas: $removed" -Level SUCCESS
+        $script:ItemsRemoved += "Menú contextual de Windows"
+    } else {
+        Write-Log "No se encontraron entradas de menú contextual para eliminar"
+    }
+}
+
+function Remove-BuildArtifacts {
+    Write-Section "ELIMINANDO ARTEFACTOS COMPILADOS"
+
+    $paths = @(
+        "$PSScriptRoot\dist",
+        "$PSScriptRoot\build",
+        "$PSScriptRoot\TranscriptorIA.spec",
+        "$PSScriptRoot\Transcriptor IA.lnk"
+    )
+
+    $removedCount = 0
+    foreach ($p in $paths) {
+        if (Test-Path $p) {
+            try {
+                Remove-Item -Path $p -Recurse -Force -ErrorAction Stop
+                Write-Log "Eliminado: $p" -Level SUCCESS
+                $removedCount++
+            } catch {
+                Write-Log "No se pudo eliminar $p : $($_.Exception.Message)" -Level WARN
+                $script:ItemsFailed += "Artefacto: $p"
+            }
+        }
+    }
+
+    if ($removedCount -gt 0) {
+        $script:ItemsRemoved += "Artefactos compilados ($removedCount items)"
+    } else {
+        Write-Log "No se encontraron artefactos compilados"
+    }
+}
+
+function Remove-UserAppData {
+    Write-Section "ELIMINANDO DATOS DE USUARIO (APPDATA)"
+
+    $appDataDirs = @(
+        (Join-Path $env:APPDATA "TranscriptorIA"),
+        (Join-Path $env:LOCALAPPDATA "TranscriptorIA")
+    )
+
+    $removedCount = 0
+    foreach ($dir in $appDataDirs) {
+        if (Test-Path $dir) {
+            try {
+                $size = (Get-ChildItem -Path $dir -Recurse -File -ErrorAction SilentlyContinue |
+                    Measure-Object -Property Length -Sum).Sum / 1MB
+                Remove-Item -Path $dir -Recurse -Force -ErrorAction Stop
+                Write-Log "Eliminado: $dir (~$([math]::Round($size, 2)) MB)" -Level SUCCESS
+                $removedCount++
+            } catch {
+                Write-Log "No se pudo eliminar $dir : $($_.Exception.Message)" -Level WARN
+                $script:ItemsFailed += "AppData: $dir"
+            }
+        }
+    }
+
+    if ($removedCount -gt 0) {
+        $script:ItemsRemoved += "Datos de usuario AppData ($removedCount carpetas)"
+    } else {
+        Write-Log "No se encontraron datos de usuario en AppData"
+    }
+}
+
 function Remove-LogFiles {
     Write-Section "ELIMINANDO LOGS"
     
@@ -372,7 +465,10 @@ function Main {
     Write-Host "ADVERTENCIA: Este script eliminara:" -ForegroundColor Yellow
     Write-Host "  - Entorno virtual (venv/)" -ForegroundColor Gray
     Write-Host "  - FFmpeg local (ffmpeg/)" -ForegroundColor Gray
+    Write-Host "  - Artefactos compilados (dist/, build/, .spec, .lnk)" -ForegroundColor Gray
     Write-Host "  - Archivos de configuracion (.env, user_config.json)" -ForegroundColor Gray
+    Write-Host "  - Datos de usuario en AppData (config, modelos, temp, logs)" -ForegroundColor Gray
+    Write-Host "  - Menu contextual de Windows" -ForegroundColor Gray
     Write-Host "  - Logs de instalacion" -ForegroundColor Gray
     Write-Host "  - Archivos temporales y cache" -ForegroundColor Gray
     Write-Host ""
@@ -394,9 +490,18 @@ function Main {
         
         # 2. FFmpeg
         Remove-FFmpeg
+
+        # 2.1 Artefactos compilados
+        Remove-BuildArtifacts
         
         # 3. Archivos de configuracion
         Remove-ConfigurationFiles
+
+        # 3.1 Datos AppData
+        Remove-UserAppData
+
+        # 3.2 Menu contextual de Windows
+        Remove-ContextMenuEntries
         
         # 4. Archivos temporales
         Remove-TemporaryFiles
