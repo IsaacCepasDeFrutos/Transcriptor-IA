@@ -238,8 +238,15 @@ class TranscriptorGUI:
         self.current_job = None
         self.current_worker = None  # Mantener referencia al worker actual para cancelación
         
-        # Extensiones de audio soportadas
-        self.AUDIO_EXTENSIONS = {'.wav', '.mp3', '.mp4', '.mov', '.flac', '.ogg', '.m4a', '.aac', '.wma'}
+        # Extensiones multimedia soportadas (audio y video populares)
+        self.AUDIO_EXTENSIONS = {
+            # Audio
+            '.wav', '.mp3', '.m4a', '.aac', '.flac', '.ogg', '.opus', '.wma', '.aiff', '.aif',
+            '.amr', '.ac3', '.mka', '.mpa', '.mp2', '.caf',
+            # Video
+            '.mp4', '.m4v', '.mov', '.mkv', '.avi', '.wmv', '.flv', '.webm', '.mpeg', '.mpg',
+            '.3gp', '.3g2', '.ts', '.m2ts', '.mts'
+        }
         
         # EventBus
         self.event_bus = EventBus()
@@ -439,7 +446,7 @@ class TranscriptorGUI:
         file_path = filedialog.askopenfilename(
             title="Selecciona archivo de audio/video",
             filetypes=[
-                ("Archivos de audio/video", " ".join(f"*{ext}" for ext in self.AUDIO_EXTENSIONS)),
+                ("Archivos de audio/video", " ".join(f"*{ext}" for ext in sorted(self.AUDIO_EXTENSIONS))),
                 ("Todos", "*.*")
             ]
         )
