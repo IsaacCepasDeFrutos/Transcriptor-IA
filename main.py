@@ -1,11 +1,25 @@
 # main.py
 import logging
+import os
 import sys
 import json
+import shutil
 from pathlib import Path
 
+def _get_runtime_data_dir():
+    if sys.platform == "win32":
+        base_dir = Path(os.environ.get("APPDATA", Path.home()))
+    elif sys.platform == "darwin":
+        base_dir = Path.home() / "Library" / "Application Support"
+    else:
+        base_dir = Path.home() / ".local" / "share"
+    data_dir = base_dir / "TranscriptorIA"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    return data_dir
+
 # Configurar logging ANTES de importar otros módulos
-log_file = Path.home() / "AppData" / "Roaming" / "TranscriptorIA" / "app.log"
+runtime_data_dir = _get_runtime_data_dir()
+log_file = runtime_data_dir / "app.log"
 log_file.parent.mkdir(parents=True, exist_ok=True)
 
 logging.basicConfig(
@@ -37,24 +51,27 @@ try:
 except Exception:
     TkinterDnD = None
 
-OPENWITH_QUEUE_FILE = Path.home() / "AppData" / "Roaming" / "TranscriptorIA" / "openwith_queue.json"
+OPENWITH_QUEUE_FILE = runtime_data_dir / "openwith_queue.json"
 
 
 def collect_startup_paths(argv):
-    """Recoge rutas de inicio desde argv o desde un archivo JSON agregador."""
+    """Recoge rutas de inicio directas desde argv y opcionalmente la ruta del archivo agregador."""
     paths = []
     startup_paths_file = None
+    logger.info(f"[INIT] collect_startup_paths argv={argv}")
 
     i = 1
     while i < len(argv):
         arg = argv[i]
         if isinstance(arg, str) and arg.startswith("--startup-paths-file="):
             startup_paths_file = arg.split("=", 1)[1].strip().strip('"')
+            logger.info(f"[INIT] startup_paths_file detectado por forma = : {startup_paths_file}")
             i += 1
             continue
         if arg == "--startup-paths-file":
             if i + 1 < len(argv):
                 startup_paths_file = argv[i + 1]
+                logger.info(f"[INIT] startup_paths_file detectado por forma separada: {startup_paths_file}")
                 i += 2
                 continue
             i += 1
@@ -62,26 +79,6 @@ def collect_startup_paths(argv):
         if arg and not str(arg).startswith('-'):
             paths.append(arg)
         i += 1
-
-    candidate_files = []
-    if startup_paths_file:
-        candidate_files.append(Path(startup_paths_file))
-    # Fallback robusto: si el lanzador dejó la cola en AppData, consumirla también.
-    if OPENWITH_QUEUE_FILE not in candidate_files:
-        candidate_files.append(OPENWITH_QUEUE_FILE)
-
-    for candidate_file in candidate_files:
-        try:
-            if not candidate_file.exists():
-                continue
-            raw = candidate_file.read_text(encoding="utf-8")
-            parsed = json.loads(raw) if raw else []
-            if isinstance(parsed, list):
-                paths.extend(str(item) for item in parsed if item)
-            # Consumir el archivo para que no se reprocesen rutas antiguas.
-            candidate_file.unlink(missing_ok=True)
-        except Exception as e:
-            logger.warning(f"[INIT] No se pudo cargar startup paths desde {candidate_file}: {e}")
 
     # Deduplicar preservando orden
     deduped_paths = []
@@ -92,7 +89,11 @@ def collect_startup_paths(argv):
             deduped_paths.append(normalized)
             seen.add(normalized)
 
-    return deduped_paths
+    logger.info(f"[INIT] startup_paths directos deduplicados={deduped_paths}")
+    if startup_paths_file:
+        logger.info(f"[INIT] startup_paths_file final={startup_paths_file} exists={Path(startup_paths_file).exists() if startup_paths_file else False}")
+    logger.info(f"[INIT] openwith_queue_fallback={OPENWITH_QUEUE_FILE} exists={OPENWITH_QUEUE_FILE.exists()}")
+    return deduped_paths, startup_paths_file
 
 def verify_ffmpeg():
     """Verifica que ffmpeg esté disponible y funcionando."""
@@ -102,25 +103,32 @@ def verify_ffmpeg():
         logger.info(f"[INIT] pydub.AudioSegment.converter: {getattr(AudioSegment, 'converter', 'NO CONFIGURADO')}")
         logger.info(f"[INIT] pydub.AudioSegment.ffprobe: {getattr(AudioSegment, 'ffprobe', 'NO CONFIGURADO')}")
         
-        # Verificar que ffmpeg.exe existe
-        if hasattr(AudioSegment, 'ffmpeg') and AudioSegment.ffmpeg:
-            ffmpeg_path = Path(AudioSegment.ffmpeg)
+        ffmpeg_config = getattr(AudioSegment, 'ffmpeg', None) or getattr(AudioSegment, 'converter', None)
+        if ffmpeg_config:
+            ffmpeg_path = Path(str(ffmpeg_config))
             if ffmpeg_path.exists():
                 logger.info(f"[INIT] ✅ FFmpeg encontrado y configurado: {ffmpeg_path}")
                 return True
-            else:
-                logger.error(f"[INIT] ❌ FFmpeg configurado pero no existe: {ffmpeg_path}")
-                return False
-        else:
-            logger.warning("[INIT] ⚠️ FFmpeg no está explícitamente configurado en pydub")
+            if shutil.which(str(ffmpeg_config)):
+                logger.info(f"[INIT] ✅ FFmpeg resoluble por PATH: {ffmpeg_config}")
+                return True
+            logger.error(f"[INIT] ❌ FFmpeg configurado pero no existe/resuelve: {ffmpeg_config}")
             return False
+
+        ffmpeg_in_path = shutil.which("ffmpeg")
+        if ffmpeg_in_path:
+            logger.info(f"[INIT] ✅ FFmpeg detectado en PATH: {ffmpeg_in_path}")
+            return True
+
+        logger.warning("[INIT] ⚠️ FFmpeg no está configurado ni disponible en PATH")
+        return False
     except Exception as e:
         logger.error(f"[INIT] Error verificando ffmpeg: {e}", exc_info=True)
         return False
 
 if __name__ == "__main__":
     try:
-        incoming_paths = collect_startup_paths(sys.argv)
+        incoming_paths, startup_paths_file = collect_startup_paths(sys.argv)
 
         # Verificar ffmpeg antes de iniciar GUI
         verify_ffmpeg()
@@ -137,7 +145,12 @@ if __name__ == "__main__":
         else:
             root = tk.Tk()
         logger.info("Inicializando GUI...")
-        app = TranscriptorGUI(root, startup_paths=incoming_paths)
+        app = TranscriptorGUI(
+            root,
+            startup_paths=incoming_paths,
+            startup_paths_file=startup_paths_file,
+            openwith_queue_file=str(OPENWITH_QUEUE_FILE)
+        )
         logger.info("Iniciando loop principal...")
         root.mainloop()
         logger.info("Aplicacion cerrada normalmente")

@@ -13,8 +13,20 @@ $ErrorActionPreference = 'Stop'
 $queueDir = Join-Path $env:APPDATA 'TranscriptorIA'
 $queueFile = Join-Path $queueDir 'openwith_queue.json'
 $flagFile = Join-Path $queueDir 'openwith_pending.flag'
+$debugLog = Join-Path $queueDir 'openwith_debug.log'
 $mutexName = 'TranscriptorIA.OpenWith.Queue'
 $mutex = New-Object System.Threading.Mutex($false, $mutexName)
+
+function Write-DebugLog {
+    param([string]$Message)
+    try {
+        New-Item -ItemType Directory -Path $queueDir -Force | Out-Null
+        $ts = Get-Date -Format 'yyyy-MM-dd HH:mm:ss.fff'
+        Add-Content -Path $debugLog -Value "[$ts] $Message" -Encoding UTF8
+    } catch {
+        # best-effort
+    }
+}
 
 function Normalize-PathValue {
     param([string]$Value)
@@ -62,13 +74,18 @@ function Write-QueueFile {
 
 function Invoke-FlushQueue {
     Start-Sleep -Milliseconds 700
+    Write-DebugLog "FlushQueue iniciado"
 
     $acquired = $false
     try {
         $acquired = $mutex.WaitOne(5000)
-        if (-not $acquired) { return }
+        if (-not $acquired) {
+            Write-DebugLog "FlushQueue no pudo adquirir mutex"
+            return
+        }
 
         $queued = Read-QueueFile
+        Write-DebugLog "FlushQueue lee cola con $($queued.Count) item(s): $($queued -join ' | ')"
         if (Test-Path $flagFile) {
             Remove-Item -Path $flagFile -Force -ErrorAction SilentlyContinue
         }
@@ -81,13 +98,20 @@ function Invoke-FlushQueue {
             }
         }
 
-        if ($launchPaths.Count -eq 0) { return }
+        if ($launchPaths.Count -eq 0) {
+            Write-DebugLog "FlushQueue sin rutas válidas para lanzar"
+            return
+        }
 
         $exePath = Get-AppExecutable
-        if (-not $exePath) { return }
+        if (-not $exePath) {
+            Write-DebugLog "FlushQueue no encuentra ejecutable"
+            return
+        }
 
         # Pasar un único archivo JSON evita que rutas con espacios se fragmenten.
         # Usar formato --flag=valor es más robusto con Start-Process + .exe en Windows.
+        Write-DebugLog "FlushQueue lanza exe=$exePath con queueFile=$queueFile y rutas=$($launchPaths -join ' | ')"
         Start-Process -FilePath $exePath -ArgumentList @("--startup-paths-file=$queueFile") | Out-Null
     } finally {
         if ($acquired) {
@@ -97,9 +121,12 @@ function Invoke-FlushQueue {
 }
 
 if ($FlushQueue) {
+    Write-DebugLog "Invocación con -FlushQueue"
     Invoke-FlushQueue
     exit 0
 }
+
+Write-DebugLog "Invocación OpenWith. Paths raw count=$($Paths.Count): $($Paths -join ' | ')"
 
 $normalizedPaths = @()
 foreach ($pathValue in $Paths) {
@@ -109,7 +136,10 @@ foreach ($pathValue in $Paths) {
     }
 }
 
+Write-DebugLog "Paths normalizados count=$($normalizedPaths.Count): $($normalizedPaths -join ' | ')"
+
 if ($normalizedPaths.Count -eq 0) {
+    Write-DebugLog "Sin paths normalizados; saliendo"
     exit 0
 }
 
@@ -117,9 +147,13 @@ $acquired = $false
 $shouldScheduleFlush = $false
 try {
     $acquired = $mutex.WaitOne(5000)
-    if (-not $acquired) { exit 1 }
+    if (-not $acquired) {
+        Write-DebugLog "No se pudo adquirir mutex en invocación principal"
+        exit 1
+    }
 
     $existing = Read-QueueFile
+    Write-DebugLog "Cola existente count=$($existing.Count): $($existing -join ' | ')"
     $combined = @()
     foreach ($item in @($existing + $normalizedPaths)) {
         $normalized = Normalize-PathValue $item
@@ -128,10 +162,14 @@ try {
         }
     }
     Write-QueueFile -Items $combined
+    Write-DebugLog "Cola combinada count=$($combined.Count): $($combined -join ' | ')"
 
     if (-not (Test-Path $flagFile)) {
         New-Item -ItemType File -Path $flagFile -Force | Out-Null
         $shouldScheduleFlush = $true
+        Write-DebugLog "Se crea flagFile y se programará FlushQueue"
+    } else {
+        Write-DebugLog "flagFile ya existía; no se programa nuevo FlushQueue"
     }
 } finally {
     if ($acquired) {
@@ -140,6 +178,7 @@ try {
 }
 
 if ($shouldScheduleFlush) {
+    Write-DebugLog "Lanzando powershell oculto para FlushQueue"
     Start-Process -WindowStyle Hidden -FilePath 'powershell.exe' -ArgumentList @(
         '-NoProfile',
         '-ExecutionPolicy', 'Bypass',

@@ -113,4 +113,4 @@ Este proyecto utiliza tecnología de código abierto (OpenAI Whisper).
 
 ## 🔧 Información Técnica
 
-Si eres desarrollador y quieres modificar el código, consulta el archivo [README_DESARROLLADOR.md](README_DESARROLLADOR.md).
+Si eres desarrollador y quieres modificar el código, consulta el archivo [README.md](README.md).

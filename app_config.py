@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 import torch
 import logging
+import shutil
 
 # Importar dotenv de forma opcional
 try:
@@ -92,45 +93,60 @@ def _auto_device():
     logger.info("[CONFIG] CUDA no disponible → usando CPU")
     return "cpu"
 
-def configure_ffmpeg():
-    """Detecta y configura FFmpeg para pydub. Debe llamarse ANTES de importar pydub"""
-    # Buscar FFmpeg en diferentes ubicaciones
+def discover_ffmpeg_binaries():
+    """Encuentra rutas de ffmpeg/ffprobe (locales o en PATH) según el SO."""
+    if sys.platform == 'win32':
+        ffmpeg_name = "ffmpeg.exe"
+        ffprobe_name = "ffprobe.exe"
+    else:
+        ffmpeg_name = "ffmpeg"
+        ffprobe_name = "ffprobe"
+
     search_paths = [
         get_resource_path("ffmpeg"),  # Dentro del ejecutable
         get_base_path() / "ffmpeg",   # Junto al ejecutable
     ]
-    
-    ffmpeg_path = None
+
     for base_dir in search_paths:
-        if base_dir.exists():
-            # Buscar recursivamente ffmpeg.exe
-            for ffmpeg_exe in base_dir.rglob("ffmpeg.exe"):
-                ffmpeg_path = ffmpeg_exe.parent
-                break
-        if ffmpeg_path:
-            break
-    
-    if ffmpeg_path and ffmpeg_path.exists():
+        if not base_dir.exists():
+            continue
+        for ffmpeg_candidate in base_dir.rglob(ffmpeg_name):
+            ffprobe_candidate = ffmpeg_candidate.with_name(ffprobe_name)
+            return ffmpeg_candidate, (ffprobe_candidate if ffprobe_candidate.exists() else None)
+
+    ffmpeg_in_path = shutil.which("ffmpeg")
+    ffprobe_in_path = shutil.which("ffprobe")
+    ffmpeg_bin = Path(ffmpeg_in_path) if ffmpeg_in_path else None
+    ffprobe_bin = Path(ffprobe_in_path) if ffprobe_in_path else None
+    return ffmpeg_bin, ffprobe_bin
+
+def configure_ffmpeg():
+    """Detecta y configura FFmpeg para pydub. Debe llamarse ANTES de importar pydub"""
+    ffmpeg_bin, ffprobe_bin = discover_ffmpeg_binaries()
+
+    if ffmpeg_bin and ffmpeg_bin.exists():
+        ffmpeg_path = ffmpeg_bin.parent
         # Agregar al PATH de la sesion ANTES de importar pydub
         ffmpeg_str = str(ffmpeg_path)
         if ffmpeg_str not in os.environ.get("PATH", ""):
-            os.environ["PATH"] = f"{ffmpeg_str};{os.environ.get('PATH', '')}"
-        
+            os.environ["PATH"] = f"{ffmpeg_str}{os.pathsep}{os.environ.get('PATH', '')}"
+
         # Configurar explícitamente pydub.AudioSegment con las rutas
         # Esto es CRÍTICO para que pydub funcione correctamente
         try:
             from pydub import AudioSegment
-            AudioSegment.converter = str(ffmpeg_path / "ffmpeg.exe")
-            AudioSegment.ffmpeg = str(ffmpeg_path / "ffmpeg.exe")
-            AudioSegment.ffprobe = str(ffmpeg_path / "ffprobe.exe")
+            AudioSegment.converter = str(ffmpeg_bin)
+            AudioSegment.ffmpeg = str(ffmpeg_bin)
+            if ffprobe_bin and ffprobe_bin.exists():
+                AudioSegment.ffprobe = str(ffprobe_bin)
             logger.info(f"[CONFIG] pydub configurado con ffmpeg: {AudioSegment.ffmpeg}")
         except ImportError:
             # pydub aún no está importado, se configurará cuando se importe
-            logger.info(f"[CONFIG] FFmpeg PATH configurado: {ffmpeg_path}")
-        
+            logger.info(f"[CONFIG] FFmpeg encontrado: {ffmpeg_bin}")
+
         return True
-    
-    logger.warning("[CONFIG] FFmpeg no encontrado localmente")
+
+    logger.warning("[CONFIG] FFmpeg no encontrado ni localmente ni en PATH")
     return False
 
 def configure_whisper_cache():

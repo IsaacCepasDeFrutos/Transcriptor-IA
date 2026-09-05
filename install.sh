@@ -61,8 +61,13 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VENV_DIR="$SCRIPT_DIR/venv"
 LOG_FILE="$SCRIPT_DIR/install.log"
-CONFIG_DIR="$HOME/.config/TranscriptorIA"
+if [[ "$OSTYPE" == "darwin"* ]]; then
+    CONFIG_DIR="$HOME/Library/Application Support/TranscriptorIA"
+else
+    CONFIG_DIR="$HOME/.local/share/TranscriptorIA"
+fi
 CONFIG_FILE="$CONFIG_DIR/user_config.json"
+ENV_FILE="$SCRIPT_DIR/.env"
 
 # ─────────────────────────────────────────
 # LOGGING
@@ -108,6 +113,20 @@ retry() {
     return 1
 }
 
+run_with_privileges() {
+    if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
+        "$@"
+        return $?
+    fi
+    if command -v sudo &>/dev/null; then
+        sudo "$@"
+        return $?
+    fi
+    log ERROR "Se necesitan privilegios para ejecutar: $*"
+    log INFO "Instala sudo o ejecuta este script como root para instalar dependencias del sistema."
+    return 1
+}
+
 check_internet() {
     log INFO "Verificando conexion a Internet..."
     if ping -c 1 -W 3 8.8.8.8 &>/dev/null; then
@@ -129,7 +148,10 @@ check_python() {
     PYTHON_CMD=""
     for cmd in python3.11 python3.12 python3.10 python3.9 python3.8 python3; do
         if command -v "$cmd" &>/dev/null; then
-            ver="$("$cmd" --version 2>&1 | grep -oP '\d+\.\d+\.\d+')"
+            ver="$("$cmd" -c "import sys; print('.'.join(map(str, sys.version_info[:3])))" 2>/dev/null || true)"
+            if [[ -z "$ver" ]]; then
+                continue
+            fi
             major="$(echo "$ver" | cut -d. -f1)"
             minor="$(echo "$ver" | cut -d. -f2)"
             if [[ "$major" -eq 3 && "$minor" -ge 8 && "$minor" -le 12 ]]; then
@@ -636,20 +658,20 @@ install_ffmpeg() {
         # Intentar con apt (Debian/Ubuntu)
         if command -v apt-get &>/dev/null; then
             log INFO "Usando apt-get..."
-            sudo apt-get update -qq
-            sudo apt-get install -y ffmpeg
+            run_with_privileges apt-get update -qq
+            run_with_privileges apt-get install -y ffmpeg
         # Intentar con dnf (Fedora/RHEL) - necesita RPM Fusion
         elif command -v dnf &>/dev/null; then
             log INFO "Usando dnf..."
-            sudo dnf install -y ffmpeg
+            run_with_privileges dnf install -y ffmpeg
         # Intentar con pacman (Arch)
         elif command -v pacman &>/dev/null; then
             log INFO "Usando pacman..."
-            sudo pacman -Sy --noconfirm ffmpeg
+            run_with_privileges pacman -Sy --noconfirm ffmpeg
         # Intentar con snap como ultimo recurso
         elif command -v snap &>/dev/null; then
             log WARN "Usando snap (puede ser lento la primera vez)..."
-            sudo snap install ffmpeg
+            run_with_privileges snap install ffmpeg
         else
             log ERROR "No se encontro gestor de paquetes compatible."
             log INFO "Instala FFmpeg manualmente: https://ffmpeg.org/download.html"
@@ -687,16 +709,27 @@ save_configuration() {
     section "GUARDANDO CONFIGURACION"
     mkdir -p "$CONFIG_DIR"
 
+    cat > "$ENV_FILE" <<ENV
+# Configuracion generada automaticamente por install.sh
+# Fecha: $(date '+%Y-%m-%d %H:%M:%S')
+WHISPER_DEVICE=$DEVICE
+WHISPER_MODEL=$WHISPER_MODEL
+ENV
+
     cat > "$CONFIG_FILE" <<JSON
 {
-    "device": "$DEVICE",
     "model": "$WHISPER_MODEL",
+    "format": "TXT",
+    "style": "PLAIN",
+    "fast_mode": false,
+    "segment_videos": false,
     "language": "auto",
-    "output_format": "txt"
+    "temperature": 0.0,
+    "beam_size": 5
 }
 JSON
-
-    log SUCCESS "Configuracion guardada en $CONFIG_FILE"
+    log SUCCESS "Configuracion runtime guardada en $ENV_FILE"
+    log SUCCESS "Configuracion de usuario guardada en $CONFIG_FILE"
     log INFO "  Dispositivo  : $DEVICE"
     log INFO "  Modelo Whisper: $WHISPER_MODEL"
 }

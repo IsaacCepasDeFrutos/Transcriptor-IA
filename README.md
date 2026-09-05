@@ -183,19 +183,18 @@ pip install pyinstaller==6.17.0
 
 ## 🔗 Enlaces Útiles
 
-- **Guía Rápida**: [GUIA_RAPIDA.md](GUIA_RAPIDA.md) - Comandos y workflows
 - **Manual de Usuario**: [LEEME.md](LEEME.md) - Documentación para usuarios finales
-- **Estructura**: [ESTRUCTURA.md](ESTRUCTURA.md) - Mapa de archivos del proyecto
-- **Instalador Simple**: [INSTALAR.bat](INSTALAR.bat) - Doble click para instalar
-- **Ejecutor Simple**: [EJECUTAR.bat](EJECUTAR.bat) - Doble click para ejecutar
+- **Instalación/compilación Windows**: [install.ps1](install.ps1) / [INSTALAR.bat](INSTALAR.bat)
+- **Instalación/compilación Linux/macOS**: [install.sh](install.sh) / [INSTALAR.sh](INSTALAR.sh)
+- **Desinstalación Windows**: [uninstall.ps1](uninstall.ps1) / [DESINSTALAR.bat](DESINSTALAR.bat)
+- **Desinstalación Linux/macOS**: [uninstall.sh](uninstall.sh) / [DESINSTALAR.sh](DESINSTALAR.sh)
 
 ---
 
 ## 📄 Licencia
 
-**MIT License** - Código abierto y libre para uso comercial y personal.
-
-Ver [LICENSE](LICENSE) para más detalles.
+Este proyecto usa dependencias OSS (Whisper, PyTorch, FFmpeg, PyInstaller).  
+Revisa las licencias de cada dependencia según su repositorio oficial.
 
 ---
 

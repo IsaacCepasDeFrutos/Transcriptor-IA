@@ -17,23 +17,9 @@ logger = logging.getLogger(__name__)
 
 # Configurar pydub explícitamente con ffmpeg
 try:
-    from app_config import get_resource_path, get_base_path
-    
-    search_paths = [
-        get_resource_path("ffmpeg"),
-        get_base_path() / "ffmpeg",
-    ]
-    
-    for base_dir in search_paths:
-        if base_dir.exists():
-            for ffmpeg_exe in base_dir.rglob("ffmpeg.exe"):
-                ffmpeg_dir = ffmpeg_exe.parent
-                AudioSegment.converter = str(ffmpeg_dir / "ffmpeg.exe")
-                AudioSegment.ffmpeg = str(ffmpeg_dir / "ffmpeg.exe")
-                AudioSegment.ffprobe = str(ffmpeg_dir / "ffprobe.exe")
-                logger.info(f"[worker] pydub configurado con ffmpeg: {AudioSegment.ffmpeg}")
-                break
-            break
+    from app_config import configure_ffmpeg
+    configure_ffmpeg()
+    logger.info(f"[worker] pydub ffmpeg: {getattr(AudioSegment, 'ffmpeg', 'NO CONFIGURADO')}")
 except Exception as e:
     logger.warning(f"[worker] No se pudo configurar pydub: {e}")
 

@@ -913,7 +913,8 @@ WHISPER_DEVICE=$($Config.Device)
 WHISPER_MODEL=$($Config.Model)
 "@
         
-        $envContent | Out-File -FilePath $envPath -Encoding UTF8 -Force
+        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+        [System.IO.File]::WriteAllText($envPath, $envContent, $utf8NoBom)
         
         Write-Log "Configuracion guardada en: $envPath" -Level SUCCESS
         

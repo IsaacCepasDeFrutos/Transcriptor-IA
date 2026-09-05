@@ -210,7 +210,7 @@ class ConfigDialog(tk.Toplevel):
 
 
 class TranscriptorGUI:
-    def __init__(self, root, startup_paths=None):
+    def __init__(self, root, startup_paths=None, startup_paths_file=None, openwith_queue_file=None):
         self.root = root
         self.root.title("Transcriptor IA")
         self.root.geometry("1100x750")
@@ -244,6 +244,10 @@ class TranscriptorGUI:
         self.current_job = None
         self.current_worker = None  # Mantener referencia al worker actual para cancelación
         self._startup_paths = list(startup_paths or [])
+        self._startup_paths_file = Path(startup_paths_file) if startup_paths_file else None
+        self._openwith_queue_file = Path(openwith_queue_file) if openwith_queue_file else None
+        self._startup_queue_poll_attempts = 0
+        self._max_startup_queue_poll_attempts = 12
         
         # Extensiones multimedia soportadas (audio y video populares)
         self.AUDIO_EXTENSIONS = {
@@ -262,7 +266,56 @@ class TranscriptorGUI:
         self._build_ui()
         self._setup_drag_and_drop()
         self._enqueue_startup_inputs()
+        self._poll_startup_queue_files()
         self._poll_events()
+
+    def _consume_startup_paths_file(self, queue_file: Path):
+        """Carga y consume un archivo JSON con rutas de inicio."""
+        if not queue_file or not queue_file.exists():
+            return []
+
+        try:
+            raw = queue_file.read_text(encoding='utf-8')
+            logger.info(f"[GUI] Leyendo startup queue file: {queue_file} raw={raw!r}")
+            parsed = json.loads(raw) if raw else []
+            if not isinstance(parsed, list):
+                logger.warning(f"[GUI] startup queue file no contiene lista: {queue_file}")
+                return []
+            queue_file.unlink(missing_ok=True)
+            logger.info(f"[GUI] startup queue file consumido: {queue_file} items={parsed}")
+            return [str(item) for item in parsed if item]
+        except Exception as e:
+            logger.warning(f"[GUI] No se pudo consumir archivo de rutas de inicio {queue_file}: {e}")
+            return []
+
+    def _poll_startup_queue_files(self):
+        """Reintenta durante unos segundos la cola de OpenWith para evitar carreras al arrancar."""
+        self._startup_queue_poll_attempts += 1
+        logger.info(
+            f"[GUI] Poll startup queue attempt={self._startup_queue_poll_attempts} "
+            f"startup_paths_file={self._startup_paths_file} exists={self._startup_paths_file.exists() if self._startup_paths_file else False} "
+            f"openwith_queue_file={self._openwith_queue_file} exists={self._openwith_queue_file.exists() if self._openwith_queue_file else False}"
+        )
+
+        collected_paths = []
+        for candidate in (self._startup_paths_file, self._openwith_queue_file):
+            for path_value in self._consume_startup_paths_file(candidate):
+                if path_value not in collected_paths:
+                    collected_paths.append(path_value)
+
+        if collected_paths:
+            logger.info(f"[GUI] collected_paths desde archivos de arranque={collected_paths}")
+            self.log(f"📥 Recibidos {len(collected_paths)} elemento(s) desde OpenWith")
+            added_count, invalid_files, unsupported_files = self._enqueue_paths(collected_paths, interactive=False)
+            if added_count > 0:
+                self.log(f"✅ Auto-cola OpenWith: {added_count} archivo(s) listo(s) para transcribir")
+            if unsupported_files:
+                self.log(f"⚠️ Omitidos {len(unsupported_files)} archivo(s) por extensión no soportada")
+            if invalid_files:
+                self.log(f"⚠️ Omitidos {len(invalid_files)} archivo(s) inválido(s)")
+
+        if self._startup_queue_poll_attempts < self._max_startup_queue_poll_attempts:
+            self.root.after(350, self._poll_startup_queue_files)
 
     def _set_drop_zone_state(self, active: bool):
         """Actualiza el estilo visual de la zona de drop."""
@@ -371,6 +424,7 @@ class TranscriptorGUI:
 
         args = [self._normalize_input_path(a) for a in args]
         args = [a for a in args if a]
+        logger.info(f"[GUI] startup_paths normalizados={args}")
         if not args:
             return
 
@@ -400,9 +454,11 @@ class TranscriptorGUI:
 
         for raw_path in paths:
             normalized_path = self._normalize_input_path(raw_path)
+            logger.info(f"[GUI] enqueue raw_path={raw_path!r} normalized_path={normalized_path!r}")
             if not normalized_path:
                 continue
             path_obj = Path(normalized_path)
+            logger.info(f"[GUI] enqueue exists={path_obj.exists()} is_file={path_obj.is_file()} is_dir={path_obj.is_dir()} suffix={path_obj.suffix.lower()}")
 
             if path_obj.is_file():
                 if path_obj.suffix.lower() not in self.AUDIO_EXTENSIONS:
@@ -908,29 +964,35 @@ class TranscriptorGUI:
                 if not self.current_worker:
                     self.log(f"❌ Error de worker anterior (ignorado): {error_msg}")
                 else:
+                    is_cancel_event = isinstance(error_msg, str) and "cancelad" in error_msg.lower()
                     # Mostrar error específico al usuario
-                    if "no encontrado" in error_msg.lower():
+                    if is_cancel_event:
+                        # No mostrar diálogo para cancelaciones intencionales
+                        self.log(f"⚠️ {error_msg}")
+                    elif "no encontrado" in error_msg.lower():
                         messagebox.showerror("Archivo no encontrado", error_msg)
                     elif "permisos" in error_msg.lower() or "permission" in error_msg.lower():
                         messagebox.showerror("Error de permisos", error_msg)
                     elif "inválido" in error_msg.lower() or "invalid" in error_msg.lower():
                         messagebox.showerror("Archivo inválido", error_msg)
-                    elif "cancelad" in error_msg.lower():
-                        # No mostrar diálogo para cancelaciones intencionales
-                        self.log(f"⚠️ {error_msg}")
                     else:
                         messagebox.showerror("Error", error_msg)
                         self.log(f"❌ {error_msg}")
                     
-                    # Marcar como error en la tabla
+                    # Marcar estado final en la tabla
                     if self.current_worker.job:
                         file_path = str(self.current_worker.job.file_path)
                         tree_id = str(Path(file_path)).lower()
+                        duration = None
+                        if tree_id in self.queue_items and isinstance(self.queue_items[tree_id], dict):
+                            duration = self.queue_items[tree_id].get('duration')
+                        final_state = 'cancelled' if is_cancel_event else 'error'
+                        final_status = "Cancelado" if is_cancel_event else "Error"
                         if tree_id in self.queue_items:
-                            self.queue_items[tree_id]['state'] = 'error'
+                            self.queue_items[tree_id]['state'] = final_state
                         if self.jobs_tree.exists(tree_id):
                             self.jobs_tree.item(tree_id, values=(
-                                Path(file_path).name, "-", "0%", "Error", "-"
+                                Path(file_path).name, self._format_duration(duration), "0%", final_status, "-"
                             ))
                     # Continuar con siguiente archivo
                     self.current_worker = None
@@ -1052,12 +1114,17 @@ class TranscriptorGUI:
                     self.jobs_tree.item(tree_id, values=(
                         Path(file_path).name, self._format_duration(dur), "0%", "Cancelado", "-"
                     ))
-            self.current_worker = None
-            self._update_pause_btn()
-            self.root.after(500, self._process_queue)
+            self.pause_btn.config(state='disabled', text='⏸  Pausar', command=self._pause_current)
+            self.cancel_btn.config(state='disabled')
+            self.log("⏳ Esperando a que el proceso actual termine de cancelar...")
 
     def _process_queue(self):
         """Procesa el siguiente archivo de la cola."""
+        if self.current_worker:
+            if self.current_worker.is_alive():
+                return
+            self.current_worker = None
+
         if not self.queue or not self.processing:
             if not self.queue and self.processing:
                 self.log("✨ Cola completada")
@@ -1232,9 +1299,9 @@ class TranscriptorGUI:
         if self.jobs_tree.exists(tree_id):
             fname = Path(self.current_worker.job.file_path).name
             self.jobs_tree.item(tree_id, values=(fname, self._format_duration(dur), "0%", "Cancelado", "-"))
-        self.current_worker = None
-        self._update_pause_btn()
-        self.root.after(500, self._process_queue)
+        self.pause_btn.config(state='disabled', text='⏸  Pausar', command=self._pause_current)
+        self.cancel_btn.config(state='disabled')
+        self.log("⏳ Esperando a que el proceso actual termine de cancelar...")
 
     def _move_to_front(self, tree_id, file_path):
         """Mueve un item en espera al principio de la cola (se procesará el siguiente)."""

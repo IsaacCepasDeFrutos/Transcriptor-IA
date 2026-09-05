@@ -86,7 +86,9 @@ remove_linux_desktop_entries() {
 
 remove_user_data() {
     section "ELIMINANDO DATOS DE USUARIO"
+    remove_path "$HOME/.local/share/TranscriptorIA" "Datos usuario (~/.local/share/TranscriptorIA)"
     remove_path "$HOME/.config/TranscriptorIA" "Config usuario (~/.config/TranscriptorIA)"
+    remove_path "$HOME/Library/Application Support/TranscriptorIA" "Datos usuario macOS (~/Library/Application Support/TranscriptorIA)"
 }
 
 remove_caches_optional() {
