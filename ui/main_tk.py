@@ -240,6 +240,7 @@ class TranscriptorGUI:
         # Cola de transcripción
         self.queue = []  # Lista de rutas de archivo
         self.queue_items = {}  # {file_path: tree_id} para tracking en la tabla
+        self.queue_items_lock = threading.Lock()  # Lock para acceso thread-safe a queue_items
         self.processing = False
         self.current_job = None
         self.current_worker = None  # Mantener referencia al worker actual para cancelación
@@ -275,7 +276,8 @@ class TranscriptorGUI:
             return []
 
         try:
-            raw = queue_file.read_text(encoding='utf-8')
+            # PowerShell 5.1 puede escribir UTF-8 con BOM en archivos existentes.
+            raw = queue_file.read_text(encoding='utf-8-sig')
             logger.info(f"[GUI] Leyendo startup queue file: {queue_file} raw={raw!r}")
             parsed = json.loads(raw) if raw else []
             if not isinstance(parsed, list):
@@ -816,13 +818,14 @@ class TranscriptorGUI:
                 file_name, self._format_duration(duration), _initial_pct, _initial_status, "-"
             ))
             # Guardar metadata para este item
-            self.queue_items[normalized_path] = {
-                'tree_id': tree_id,
-                'duration': duration,
-                'state': 'queued',
-                'output_path': None,
-                'file_path': file_path,
-            }
+            with self.queue_items_lock:
+                self.queue_items[normalized_path] = {
+                    'tree_id': tree_id,
+                    'duration': duration,
+                    'state': 'queued',
+                    'output_path': None,
+                    'file_path': file_path,
+                }
 
     def _update_queue_label(self):
         self.queue_label.config(text=f"Cola: {len(self.queue)} archivo(s)")
@@ -833,7 +836,8 @@ class TranscriptorGUI:
             total_sec = 0
             for p in self.queue:
                 normalized = str(Path(p)).lower()
-                entry = self.queue_items.get(normalized)
+                with self.queue_items_lock:
+                    entry = self.queue_items.get(normalized)
                 dur = None
                 if isinstance(entry, dict):
                     dur = entry.get('duration')
@@ -984,12 +988,13 @@ class TranscriptorGUI:
                         file_path = str(self.current_worker.job.file_path)
                         tree_id = str(Path(file_path)).lower()
                         duration = None
-                        if tree_id in self.queue_items and isinstance(self.queue_items[tree_id], dict):
-                            duration = self.queue_items[tree_id].get('duration')
                         final_state = 'cancelled' if is_cancel_event else 'error'
                         final_status = "Cancelado" if is_cancel_event else "Error"
-                        if tree_id in self.queue_items:
-                            self.queue_items[tree_id]['state'] = final_state
+                        with self.queue_items_lock:
+                            if tree_id in self.queue_items and isinstance(self.queue_items[tree_id], dict):
+                                duration = self.queue_items[tree_id].get('duration')
+                            if tree_id in self.queue_items:
+                                self.queue_items[tree_id]['state'] = final_state
                         if self.jobs_tree.exists(tree_id):
                             self.jobs_tree.item(tree_id, values=(
                                 Path(file_path).name, self._format_duration(duration), "0%", final_status, "-"
@@ -1012,9 +1017,10 @@ class TranscriptorGUI:
                     try:
                         out_path = job.get_output_path()
                         file_key = str(job.file_path).lower()
-                        if file_key in self.queue_items:
-                            self.queue_items[file_key]['state'] = 'done'
-                            self.queue_items[file_key]['output_path'] = str(out_path)
+                        with self.queue_items_lock:
+                            if file_key in self.queue_items:
+                                self.queue_items[file_key]['state'] = 'done'
+                                self.queue_items[file_key]['output_path'] = str(out_path)
                     except Exception:
                         pass
                     self.log(f"✅ {Path(job.get_output_path()).name}")
@@ -1105,11 +1111,11 @@ class TranscriptorGUI:
             if self.current_worker.job:
                 file_path = str(self.current_worker.job.file_path)
                 tree_id = str(Path(file_path)).lower()
-                if tree_id in self.queue_items:
-                    self.queue_items[tree_id]['state'] = 'cancelled'
-                    dur = self.queue_items[tree_id].get('duration')
-                else:
-                    dur = None
+                dur = None
+                with self.queue_items_lock:
+                    if tree_id in self.queue_items:
+                        self.queue_items[tree_id]['state'] = 'cancelled'
+                        dur = self.queue_items[tree_id].get('duration')
                 if self.jobs_tree.exists(tree_id):
                     self.jobs_tree.item(tree_id, values=(
                         Path(file_path).name, self._format_duration(dur), "0%", "Cancelado", "-"
@@ -1251,16 +1257,26 @@ class TranscriptorGUI:
                                   command=self._pause_current, bg='#f57c00')
 
     def _pause_current(self):
-        """Pausa la transcripción activa."""
+        """Pausa la transcripción activa y guarda checkpoint."""
         if not self.processing or not self.current_worker:
             return
-        self.current_worker.pause()
+        
+        # Calcular metadata de pausa: índice del segmento y progreso actual
+        current_seg_idx = self.current_worker.job.start_segment_idx if self.current_worker.job else 0
+        progress_pct = (self.current_worker.job.progress * 100.0) if self.current_worker.job else 0.0
+        
+        # Pausar y guardar checkpoint con metadata
+        self.current_worker.pause_with_checkpoint(current_segment_idx=current_seg_idx, progress_pct=progress_pct)
+        
         tree_id = str(self.current_worker.job.file_path).lower() if self.current_worker.job else None
-        if tree_id and tree_id in self.queue_items:
-            self.queue_items[tree_id]['state'] = 'paused'
+        with self.queue_items_lock:
+            if tree_id and tree_id in self.queue_items:
+                self.queue_items[tree_id]['state'] = 'paused'
+        
         if tree_id and self.jobs_tree.exists(tree_id):
             vals = self.jobs_tree.item(tree_id, 'values')
             self.jobs_tree.item(tree_id, values=(vals[0], vals[1], vals[2], '⏸ Pausado', vals[4]))
+        
         self.pause_btn.config(text='▶  Reanudar', command=self._resume_current,
                               bg=COLORS['accent_light'])
         self.log("⏸ Transcripción pausada")
@@ -1272,8 +1288,9 @@ class TranscriptorGUI:
             return
         self.current_worker.resume()
         tree_id = str(self.current_worker.job.file_path).lower() if self.current_worker.job else None
-        if tree_id and tree_id in self.queue_items:
-            self.queue_items[tree_id]['state'] = 'processing'
+        with self.queue_items_lock:
+            if tree_id and tree_id in self.queue_items:
+                self.queue_items[tree_id]['state'] = 'processing'
         if tree_id and self.jobs_tree.exists(tree_id):
             vals = self.jobs_tree.item(tree_id, 'values')
             self.jobs_tree.item(tree_id, values=(vals[0], vals[1], vals[2], 'Transcribiendo...', vals[4]))
@@ -1291,11 +1308,13 @@ class TranscriptorGUI:
         self.log("⚠️ Cancelando transcripción (menú contextual)...")
         logger.info(f"[GUI] Cancelación por menú contextual: {tree_id}")
         self.current_worker.cancel()
-        if tree_id in self.queue_items:
-            self.queue_items[tree_id]['state'] = 'cancelled'
-            dur = self.queue_items[tree_id].get('duration')
-        else:
-            dur = None
+        
+        dur = None
+        with self.queue_items_lock:
+            if tree_id in self.queue_items:
+                self.queue_items[tree_id]['state'] = 'cancelled'
+                dur = self.queue_items[tree_id].get('duration')
+        
         if self.jobs_tree.exists(tree_id):
             fname = Path(self.current_worker.job.file_path).name
             self.jobs_tree.item(tree_id, values=(fname, self._format_duration(dur), "0%", "Cancelado", "-"))
@@ -1324,8 +1343,9 @@ class TranscriptorGUI:
             self.queue.remove(file_path)
         if self.jobs_tree.exists(tree_id):
             self.jobs_tree.delete(tree_id)
-        if tree_id in self.queue_items:
-            del self.queue_items[tree_id]
+        with self.queue_items_lock:
+            if tree_id in self.queue_items:
+                del self.queue_items[tree_id]
         self._update_queue_label()
         name = Path(file_path).name if file_path else tree_id
         self.log(f"🗑 Eliminado de la cola: {name}")

@@ -50,6 +50,7 @@ class TranscriptionJob:
         self.start_segment_idx: int = 0
         self.all_whisper_segments: List[dict] = []
         self.checkpoint_settings: Optional[dict] = None
+        self._paused_at: Optional[dict] = None  # Metadata si fue pausado: {'segment_idx': idx, 'progress_pct': pct}
 
     # -----------------------
     # Métodos de estado
@@ -120,8 +121,13 @@ class TranscriptionJob:
         """Ruta del archivo de checkpoint, junto al archivo de audio."""
         return self.file_path.with_name(self.file_path.name + '.ckpt.json')
 
-    def save_checkpoint(self, settings_dict: dict = None) -> None:
-        """Guarda el progreso parcial a disco. Se llama tras cada segmento completado."""
+    def save_checkpoint(self, settings_dict: dict = None, paused_at: dict = None) -> None:
+        """Guarda el progreso parcial a disco. Se llama tras cada segmento completado o cuando se pausa.
+        
+        Args:
+            settings_dict: Configuración de transcripción
+            paused_at: Dict con metadata de pausa {'segment_idx': int, 'progress_pct': float}
+        """
         try:
             data = {
                 'version': 1,
@@ -133,6 +139,7 @@ class TranscriptionJob:
                 'results': {str(i): r for i, r in enumerate(self.results) if r},
                 'all_whisper_segments': self.all_whisper_segments,
                 'settings': settings_dict or {},
+                'paused_at': paused_at,  # Metadata de pausa intra-segmento
                 'saved_at': datetime.now().isoformat(),
             }
             self.checkpoint_path.write_text(
@@ -172,6 +179,7 @@ class TranscriptionJob:
         job.start_segment_idx = data.get('start_segment_idx', 0)
         job.all_whisper_segments = data.get('all_whisper_segments', [])
         job.checkpoint_settings = data.get('settings', {})
+        job._paused_at = data.get('paused_at')  # Guardar metadata de pausa para logging
         return job
 
     @staticmethod

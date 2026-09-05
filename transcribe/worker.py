@@ -114,6 +114,36 @@ class TranscriptionWorker(threading.Thread):
         """Retorna True si el worker está actualmente pausado."""
         return not self._pause_event.is_set()
 
+    def pause_with_checkpoint(self, current_segment_idx: int = None, progress_pct: float = None):
+        """Pausa y guarda checkpoint con metadata intra-segmento.
+        
+        Args:
+            current_segment_idx: Índice del segmento actual siendo procesado
+            progress_pct: Porcentaje de progreso dentro del segmento (0-100)
+        """
+        self.pause()  # Señalizar pausa
+        # Guardar checkpoint con metadata de pausa
+        try:
+            paused_at = None
+            if current_segment_idx is not None:
+                paused_at = {
+                    'segment_idx': current_segment_idx,
+                    'progress_pct': min(100.0, max(0.0, progress_pct or 0.0))
+                }
+            _ckpt_settings = {}
+            if hasattr(self.job, 'settings'):
+                _ckpt_settings = {
+                    'output_format': self.job.settings.output_format.name,
+                    'style': self.job.settings.style.name,
+                    'language': self.job.settings.language,
+                    'temperature': self.job.settings.temperature,
+                    'beam_size': self.job.settings.beam_size,
+                }
+            self.job.save_checkpoint(_ckpt_settings, paused_at=paused_at)
+            logger.info(f"[Worker #{self.worker_id}] Checkpoint guardado con pausa en seg {current_segment_idx}: {paused_at}")
+        except Exception as e:
+            logger.warning(f"[Worker #{self.worker_id}] No se pudo guardar checkpoint en pausa: {e}")
+
     def _check_pause(self):
         """Bloquea mientras está pausado. Retorna False si se canceló durante la pausa."""
         while not self._pause_event.wait(timeout=0.3):
