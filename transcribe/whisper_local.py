@@ -18,6 +18,16 @@ try:
 except Exception as e:
     logger.warning(f"[whisper_local] No se pudo configurar pydub explícitamente: {e}")
 
+# Nivel de log más específico para diferentes tipos de eventos
+LOG_LEVELS = {
+    'MODEL_LOADING': logging.DEBUG,
+    'TRANSCRIPTION': logging.INFO,
+    'SEGMENT_PROCESSING': logging.DEBUG,
+    'TEMPORARY_FILE': logging.DEBUG,
+    'ERROR_HANDLING': logging.WARNING,
+    'SYSTEM_CHECK': logging.INFO
+}
+
 
 def transcribe_file(model_name: str, device: str, file_path: str, segment: tuple = None, 
                     language: str = None, temperature: float = 0.0, beam_size: int = 5) -> str:
@@ -128,7 +138,23 @@ def transcribe_file(model_name: str, device: str, file_path: str, segment: tuple
             transcribe_options['beam_size'] = beam_size
         
         _t0 = time.time()
-        result = model.transcribe(file_to_transcribe, **transcribe_options)
+        try:
+            result = model.transcribe(file_to_transcribe, **transcribe_options)
+        except Exception as transcribe_error:
+            logger.error(f"[transcribe_file] Error durante la transcripción: {type(transcribe_error).__name__}: {transcribe_error}")
+            # Intentar recuperación con modelo base si el error es de formato
+            if "format" in str(transcribe_error).lower() or "decode" in str(transcribe_error).lower():
+                logger.info(f"[transcribe_file] Intentando recuperación con modelo base...")
+                try:
+                    fallback_model = whisper.load_model("base", device=device)
+                    result = fallback_model.transcribe(file_to_transcribe, **transcribe_options)
+                    logger.info(f"[transcribe_file] Recuperación exitosa con modelo base")
+                except Exception as fallback_error:
+                    logger.error(f"[transcribe_file] Recuperación fallida: {type(fallback_error).__name__}: {fallback_error}")
+                    raise transcribe_error  # Re-lanzar el error original si la recuperación falla
+            else:
+                raise transcribe_error  # Re-lanzar el error original si no es un error recuperable
+        
         _elapsed = time.time() - _t0
         text = result.get("text", "")
         logger.info(f"[transcribe_file] Transcripción completada en {_elapsed:.1f}s: {len(text)} chars, {len(text.split())} palabras")
@@ -136,11 +162,15 @@ def transcribe_file(model_name: str, device: str, file_path: str, segment: tuple
         # Limpiar archivo temporal si existe
         if temp_file:
             logger.info(f"[transcribe_file] Limpiando archivo temporal: {temp_file}")
-            if temp_file.exists():
-                temp_file.unlink(missing_ok=True)
-                logger.info(f"[transcribe_file] Archivo temporal eliminado")
-            else:
-                logger.warning(f"[transcribe_file] Archivo temporal no existe para limpieza")
+            try:
+                if temp_file.exists():
+                    temp_file.unlink(missing_ok=True)
+                    logger.info(f"[transcribe_file] Archivo temporal eliminado")
+                else:
+                    logger.warning(f"[transcribe_file] Archivo temporal no existe para limpieza")
+            except Exception as cleanup_error:
+                logger.error(f"[transcribe_file] Error al limpiar archivo temporal: {type(cleanup_error).__name__}: {cleanup_error}")
+                # No lanzar error de limpieza, solo registrar y continuar
 
         return text
         
@@ -234,7 +264,23 @@ def transcribe_with_model(model, file_path: str, segment: Optional[tuple] = None
             transcribe_options['beam_size'] = beam_size
         
         _t0 = time.time()
-        result = model.transcribe(file_to_transcribe, **transcribe_options)
+        try:
+            result = model.transcribe(file_to_transcribe, **transcribe_options)
+        except Exception as transcribe_error:
+            logger.error(f"[transcribe_with_model] Error durante la transcripción: {type(transcribe_error).__name__}: {transcribe_error}")
+            # Intentar recuperación con modelo base si el error es de formato
+            if "format" in str(transcribe_error).lower() or "decode" in str(transcribe_error).lower():
+                logger.info(f"[transcribe_with_model] Intentando recuperación con modelo base...")
+                try:
+                    fallback_model = whisper.load_model("base", device=device)
+                    result = fallback_model.transcribe(file_to_transcribe, **transcribe_options)
+                    logger.info(f"[transcribe_with_model] Recuperación exitosa con modelo base")
+                except Exception as fallback_error:
+                    logger.error(f"[transcribe_with_model] Recuperación fallida: {type(fallback_error).__name__}: {fallback_error}")
+                    raise transcribe_error  # Re-lanzar el error original si la recuperación falla
+            else:
+                raise transcribe_error  # Re-lanzar el error original si no es un error recuperable
+        
         _elapsed = time.time() - _t0
         _text = result.get('text', '') if isinstance(result, dict) else str(result)
         _segs = len(result.get('segments', [])) if isinstance(result, dict) else 0
@@ -242,9 +288,15 @@ def transcribe_with_model(model, file_path: str, segment: Optional[tuple] = None
 
         if temp_file:
             logger.info(f"[transcribe_with_model] Limpiando temporal: {temp_file}")
-            if temp_file.exists():
-                temp_file.unlink(missing_ok=True)
-                logger.info(f"[transcribe_with_model] Temporal eliminado")
+            try:
+                if temp_file.exists():
+                    temp_file.unlink(missing_ok=True)
+                    logger.info(f"[transcribe_with_model] Temporal eliminado")
+                else:
+                    logger.warning(f"[transcribe_with_model] Temporal no existe para limpieza")
+            except Exception as cleanup_error:
+                logger.error(f"[transcribe_with_model] Error al limpiar temporal: {type(cleanup_error).__name__}: {cleanup_error}")
+                # No lanzar error de limpieza, solo registrar y continuar
 
         return result
         
