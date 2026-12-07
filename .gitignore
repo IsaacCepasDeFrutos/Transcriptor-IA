@@ -35,6 +35,9 @@ htmlcov/
 *.spec
 *.manifest
 *.exe.config
+/ui/web_dist/
+/frontend/node_modules/
+/frontend/.angular/
 
 # ================================
 # Virtual Environments

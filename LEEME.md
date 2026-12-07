@@ -13,6 +13,8 @@ Haz **doble click** en:
 ```
 Espera 3-5 minutos mientras se instala todo automáticamente.
 
+Si instalas desde el código fuente, instala Node.js 20.19+ (o 22.12+/24+) y npm; el instalador los usa para compilar Angular. La aplicación ya instalada no necesita Node.js.
+
 ### Paso 2: Usar
 Haz **doble click** en:
 ```
@@ -31,10 +33,11 @@ Convierte archivos de **audio** y **video** en **texto escrito** de forma autom�
 
 - 📝 Transcribe audio y video a texto
 - 🌍 Soporta múltiples idiomas (español, inglés, francés, alemán, etc.)
-- 💻 Funciona completamente **offline** (sin internet)
+- 💻 El procesamiento es **local**; tras instalar y descargar el modelo, transcribir no necesita internet
 - 🔒 **Privacidad total**: tus archivos nunca salen de tu computadora
 - ⚡ Rápido y preciso gracias a OpenAI Whisper
-- 🎯 Interfaz simple y fácil de usar
+- 🎯 Interfaz Angular local en el navegador, sin servicios alojados
+- 📋 Cola por lotes con progreso, pausa, reanudación, cancelación y descarga
 
 ### 📂 Formatos Soportados
 
@@ -46,18 +49,18 @@ Convierte archivos de **audio** y **video** en **texto escrito** de forma autom�
 ## 📖 Cómo Usar la Aplicación
 
 1. **Abre la aplicación** (doble click en `Transcriptor IA.lnk`)
-2. **Selecciona un archivo** de audio o video
-3. **Elige el idioma** de la transcripción
-4. **Haz click en "Transcribir"**
+2. **Selecciona uno o varios archivos** de audio o video en la interfaz local
+3. **Configura el modelo, idioma y formato** de la transcripción
+4. **Haz click en "Iniciar cola"**
 5. **Espera** a que termine (el tiempo depende de la duración del archivo)
-6. **Guarda el resultado** en formato TXT o SRT
+6. **Descarga el resultado** desde la fila del trabajo completado
 
 ---
 
 ## ❓ Preguntas Frecuentes
 
 ### ¿Necesito internet?
-**No.** La aplicación funciona completamente offline.
+La transcripción es local. La instalación y la descarga inicial del modelo Whisper sí necesitan internet.
 
 ### ¿Mis archivos se suben a algún servidor?
 **No.** Todo se procesa en tu computadora. Tus archivos nunca salen de aquí.
@@ -75,7 +78,7 @@ Español, inglés, francés, alemán, italiano, portugués, holandés, polaco, r
 Es normal en computadoras sin GPU. La primera vez que transcribes puede tardar más porque descarga el modelo de IA (una sola vez).
 
 ### ¿Puedo transcribir varios archivos a la vez?
-Actualmente no, pero es una funcionalidad que se agregará pronto.
+Sí. Se procesan en secuencia desde la cola.
 
 ---
 

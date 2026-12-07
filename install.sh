@@ -122,6 +122,33 @@ section() {
     log INFO "$1"
 }
 
+build_frontend() {
+    local output_index="$SCRIPT_DIR/ui/web_dist/browser/index.html"
+    local changed_file=""
+    if [[ -f "$output_index" ]]; then
+        changed_file="$(find "$SCRIPT_DIR/frontend" -path "$SCRIPT_DIR/frontend/node_modules" -prune -o -type f -newer "$output_index" -print -quit)"
+        if [[ -z "$changed_file" ]]; then
+            log INFO "Frontend Angular compilado y actualizado"
+            return 0
+        fi
+    fi
+    if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
+        log ERROR "Se necesitan Node.js 20.19+ o 22.12+ y npm para compilar el frontend Angular."
+        log INFO "Instala Node.js y vuelve a ejecutar el instalador."
+        return 1
+    fi
+    log INFO "Instalando dependencias y compilando el frontend Angular..."
+    if ! (cd "$SCRIPT_DIR/frontend" && npm ci --no-audit --no-fund && npm run build); then
+        log ERROR "No se pudo compilar el frontend Angular."
+        return 1
+    fi
+    [[ -f "$output_index" ]] || {
+        log ERROR "El build Angular no generó $output_index."
+        return 1
+    }
+    log SUCCESS "Frontend Angular compilado en ui/web_dist/browser"
+}
+
 # ─────────────────────────────────────────
 # UTILIDADES
 # ─────────────────────────────────────────
@@ -196,45 +223,6 @@ check_python() {
         fi
         exit 1
     fi
-}
-
-install_tkinter_support() {
-    if "$PYTHON_CMD" -c "import tkinter" 2>/dev/null; then
-        log SUCCESS "Tkinter disponible para $PYTHON_CMD"
-        return 0
-    fi
-
-    if [[ "$OSTYPE" == "linux-gnu"* ]] && command -v apt-get &>/dev/null; then
-        local python_version tk_package
-        python_version="$("$PYTHON_CMD" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
-        tk_package="python${python_version}-tk"
-        log INFO "Instalando soporte Tkinter para Python ${python_version}..."
-        if ! run_with_privileges apt-get update -qq; then
-            log ERROR "No se pudieron actualizar los indices de paquetes para instalar Tkinter."
-            return 1
-        fi
-        if ! run_with_privileges apt-get install -y "$tk_package"; then
-            log WARN "No se encontro $tk_package; intentando python3-tk..."
-            run_with_privileges apt-get install -y python3-tk || {
-                log ERROR "No se pudo instalar Tkinter. Instala $tk_package manualmente."
-                return 1
-            }
-        fi
-    else
-        log ERROR "Tkinter no esta disponible para $PYTHON_CMD."
-        if [[ "$OSTYPE" == "darwin"* ]]; then
-            log INFO "Instala Python con soporte Tcl/Tk y vuelve a ejecutar el instalador."
-        else
-            log INFO "Instala el paquete Tk de la misma version de Python y vuelve a ejecutar."
-        fi
-        return 1
-    fi
-
-    if ! "$PYTHON_CMD" -c "import tkinter" 2>/dev/null; then
-        log ERROR "Tkinter sigue sin estar disponible despues de instalar sus dependencias."
-        return 1
-    fi
-    log SUCCESS "Tkinter instalado para Python ${python_version}"
 }
 
 # ─────────────────────────────────────────
@@ -523,8 +511,6 @@ install_core_dependencies() {
         "odfpy:odf"
         "srt:srt"
     )
-    local optional_deps=("tkinterdnd2:tkinterdnd2")
-
     if python -c 'import sys; raise SystemExit(sys.version_info < (3, 13))'; then
         deps+=("audioop-lts:audioop")
     fi
@@ -548,18 +534,6 @@ install_core_dependencies() {
         else
             log ERROR "Fallo al instalar $pkg"
             failed_critical+=("$pkg")
-        fi
-    done
-
-    for entry in "${optional_deps[@]}"; do
-        local pkg="${entry%%:*}"
-        local imp="${entry##*:}"
-        log INFO "Instalando dependencia opcional $pkg..."
-        if python -m pip install --upgrade "$pkg" --quiet &&
-            python -W ignore -c "import $imp" 2>/dev/null; then
-            log SUCCESS "$pkg OK"
-        else
-            log WARN "$pkg no disponible; la aplicacion continuara sin esta funcion opcional"
         fi
     done
 
@@ -868,6 +842,12 @@ test_installation() {
         log ERROR "FFmpeg: FALLO"; all_ok=false
     fi
 
+    if [[ -f "$SCRIPT_DIR/ui/web_dist/browser/index.html" ]]; then
+        log SUCCESS "Frontend Angular: OK"
+    else
+        log ERROR "Frontend Angular: FALLO"; all_ok=false
+    fi
+
     # Dependencias core
     for imp in numpy tqdm dotenv ffmpeg pydub docx odf srt; do
         if python -W ignore -c "import $imp" 2>/dev/null; then
@@ -969,6 +949,7 @@ build_executable() {
     if [[ -d "$SCRIPT_DIR/ffmpeg" ]]; then
         args+=("--add-data=$SCRIPT_DIR/ffmpeg${add_data_sep}ffmpeg")
     fi
+    args+=("--add-data=$SCRIPT_DIR/ui/web_dist/browser${add_data_sep}web")
     if [[ -f "$SCRIPT_DIR/.env" ]]; then
         args+=("--add-data=$SCRIPT_DIR/.env${add_data_sep}.")
     fi
@@ -992,7 +973,7 @@ PYEOF
     fi
 
     local hidden_imports=(
-        whisper torch torchaudio torchvision tkinter tkinterdnd2 pydub numpy tqdm dotenv docx odf srt ffmpeg
+        whisper torch torchaudio torchvision pydub numpy tqdm dotenv docx odf srt ffmpeg
         numba llvmlite numba.core numba.core.typing numba.core.typing.typeof
     )
     local exclude_modules=(matplotlib pytest IPython jupyter)
@@ -1152,6 +1133,9 @@ main() {
     } >> "$LOG_FILE"
 
     check_internet || true   # Advertencia, no fatal
+    if ! build_frontend; then
+        exit 1
+    fi
 
     if [[ "$COMPILE_ONLY" == true ]]; then
         section "MODO SOLO COMPILACION"
@@ -1171,10 +1155,7 @@ main() {
     # 1. Python
     check_python
 
-    # 2. Tkinter es parte de Python, pero en Linux suele distribuirse aparte.
-    install_tkinter_support
-
-    # 3. Entorno virtual (activa dentro)
+    # 2. Entorno virtual (activa dentro)
     setup_venv
 
     # 4. Pip actualizado

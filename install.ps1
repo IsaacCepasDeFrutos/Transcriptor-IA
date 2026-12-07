@@ -388,8 +388,7 @@ function Install-CoreDependencies {
         @{Package = "pydub"; Import = "pydub"; Critical = $false},  # Warning esperado sobre FFmpeg
         @{Package = "python-docx"; Import = "docx"; Critical = $true},
         @{Package = "odfpy"; Import = "odf"; Critical = $true},
-        @{Package = "srt"; Import = "srt"; Critical = $true},
-        @{Package = "tkinterdnd2"; Import = "tkinterdnd2"; Critical = $false}
+        @{Package = "srt"; Import = "srt"; Critical = $true}
     )
     
     $failedPackages = @()
@@ -971,7 +970,13 @@ function Test-Installation {
     
     # Verificar archivos del proyecto
     Write-Host "  Verificando estructura del proyecto... " -NoNewline
-    $requiredFiles = @("main.py", "app_config.py", "ui\main_tk.py", "transcribe\worker.py")
+    $requiredFiles = @(
+        "main.py",
+        "app_config.py",
+        "ui\web.py",
+        "ui\web_dist\browser\index.html",
+        "transcribe\worker.py"
+    )
     $missingFiles = @()
     
     foreach ($file in $requiredFiles) {
@@ -1034,6 +1039,47 @@ function Show-Summary {
     Write-Host ""
 }
 
+function Build-Frontend {
+    $frontendDir = Join-Path $PSScriptRoot "frontend"
+    $outputIndex = Join-Path $PSScriptRoot "ui\web_dist\browser\index.html"
+    $inputFiles = @(
+        "package.json",
+        "package-lock.json",
+        "angular.json",
+        "tsconfig.json",
+        "tsconfig.app.json"
+    ) | ForEach-Object { Get-Item (Join-Path $frontendDir $_) }
+    $inputFiles += @(Get-ChildItem -Path (Join-Path $frontendDir "src") -File -Recurse)
+    $needsBuild = -not (Test-Path $outputIndex)
+    if (-not $needsBuild) {
+        $outputTime = (Get-Item $outputIndex).LastWriteTimeUtc
+        $needsBuild = [bool]($inputFiles | Where-Object { $_.LastWriteTimeUtc -gt $outputTime } | Select-Object -First 1)
+    }
+    if (-not $needsBuild) {
+        Write-Log "Frontend Angular compilado y actualizado" -Level INFO
+        return
+    }
+    if (-not (Get-Command node -ErrorAction SilentlyContinue) -or
+        -not (Get-Command npm.cmd -ErrorAction SilentlyContinue)) {
+        throw "Se necesitan Node.js 20.19+ o 22.12+ y npm para compilar el frontend Angular."
+    }
+
+    Write-Log "Instalando dependencias y compilando el frontend Angular..." -Level INFO
+    Push-Location $frontendDir
+    try {
+        npm.cmd ci --no-audit --no-fund
+        if ($LASTEXITCODE -ne 0) { throw "npm ci falló con código $LASTEXITCODE." }
+        npm.cmd run build
+        if ($LASTEXITCODE -ne 0) { throw "El build Angular falló con código $LASTEXITCODE." }
+    } finally {
+        Pop-Location
+    }
+    if (-not (Test-Path $outputIndex)) {
+        throw "El build Angular no generó $outputIndex."
+    }
+    Write-Log "Frontend Angular compilado en ui\web_dist\browser" -Level SUCCESS
+}
+
 # --------------------------------------------------
 # SCRIPT PRINCIPAL
 # --------------------------------------------------
@@ -1054,6 +1100,8 @@ function Main {
     "=" * 70 | Out-File -FilePath $script:LogFile -Append
     
     try {
+        Build-Frontend
+
         # Verificar permisos (informativo)
         if (-not (Test-Administrator)) {
             Write-Log "Ejecutando sin privilegios de administrador. Algunas operaciones pueden requerir permisos." -Level WARN
@@ -1235,6 +1283,7 @@ function Build-Executable {
         [bool]$ShowConsole
     )
     
+    Build-Frontend
     Write-Log "Iniciando compilacion..." -Level INFO
     
     $appName = "TranscriptorIA"
@@ -1274,6 +1323,7 @@ function Build-Executable {
     
     # Agregar datos necesarios
     $pyInstallerArgs += "--add-data=ffmpeg;ffmpeg"
+    $pyInstallerArgs += "--add-data=$PSScriptRoot\ui\web_dist\browser;web"
     
     if (Test-Path ".env") {
         $pyInstallerArgs += "--add-data=.env;."
@@ -1296,8 +1346,6 @@ function Build-Executable {
         "torch", 
         "torchaudio", 
         "torchvision", 
-        "tkinter", 
-        "tkinterdnd2",
         "pydub", 
         "numpy", 
         "tqdm", 

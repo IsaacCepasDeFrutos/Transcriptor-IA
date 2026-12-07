@@ -12,12 +12,14 @@
 
 ```
 Transcriptor-IA/
-├── main.py                    # Punto de entrada de la aplicación
+├── main.py                    # Arranca el servicio local y abre el navegador
 ├── app_config.py              # Configuración central y paths
-├── user_config.json           # Configuración del usuario (idioma, modelo, etc.)
-│
-├── ui/                        # Interfaz gráfica (Tkinter)
-│   ├── main_tk.py            # Ventana principal y UI
+├── frontend/                  # Aplicación Angular/TypeScript
+│   ├── src/                   # Componentes y cliente de API local
+│   └── package-lock.json      # Dependencias de build fijadas
+├── ui/                        # Servicio web local y recursos compilados
+│   ├── web.py                # API loopback, cola y workers
+│   ├── web_dist/browser/     # Build Angular (generado, no versionado)
 │   └── event_bus.py          # Sistema de eventos para comunicación
 │
 ├── transcribe/               # Motor de transcripción
@@ -41,7 +43,11 @@ Transcriptor-IA/
 ### Flujo de Datos
 
 ```
-Usuario (UI)
+Usuario (navegador local)
+    ↓
+API local (127.0.0.1)
+    ↓
+Servicio de cola (ui/web.py)
     ↓
 Event Bus (ui/event_bus.py)
     ↓
@@ -73,7 +79,18 @@ FFmpeg (conversión de audio/video)
 ```powershell
 .\venv\Scripts\Activate.ps1
 python main.py
-```#
+```
+
+Antes de ejecutar desde el código fuente, instala Node.js compatible (20.19+, 22.12+ o 24+) y compila el frontend:
+
+```powershell
+cd frontend
+npm ci
+npm run build
+cd ..
+```
+
+Los instaladores compilan la interfaz si hace falta; las aplicaciones empaquetadas no requieren Node.js. El lanzador espera a que el servicio esté listo y abre Angular en el navegador predeterminado. Usa **Cerrar aplicación** para detener el servicio y cancelar de forma segura cualquier trabajo activo. El servidor escucha únicamente en `127.0.0.1`; los archivos se procesan en este equipo, se transfieren por bloques y las cargas temporales se eliminan al finalizar. Las transcripciones quedan en la carpeta de datos de Transcriptor IA.
 
 ### Opción 2: Compilar a Ejecutable
 
@@ -97,10 +114,10 @@ python main.py
 
 - ✅ **Transcripción Local**: Sin enviar datos a la nube
 - ✅ **Múltiples Formatos**: MP3, WAV, MP4, MOV, FLAC, OGG, M4A, AAC, WMA
-- ✅ **Procesamiento por Lotes**: Arrastra carpetas completas
+- ✅ **Procesamiento por lotes**: Selecciona o arrastra varios archivos multimedia
 - ✅ **Segmentación Inteligente**: Divide archivos largos automáticamente
 - ✅ **Formatos de Salida**: TXT, SRT, VTT, DOCX, ODT
-- ✅ **Interfaz Moderna**: GUI intuitiva con progreso en tiempo real
+- ✅ **Interfaz Angular local**: cola, progreso, pausa/reanudación, cancelación y descarga
 - ✅ **Auto-detección**: Selecciona automáticamente CPU o GPU
 
 ## 📦 ¿Qué Hace el Instalador?
@@ -135,8 +152,9 @@ python main.py
 
 ## **W** Requisitos del Sistema
 
-- **OS**: Windows 10/11
+- **OS**: Windows, macOS (Intel y Apple Silicon) y Linux
 - **Python**: 3.8 - 3.12
+- **Node.js/npm**: solo para compilar o instalar desde el código fuente
 - **PowerShell**: 5.1+
 - **RAM**: 4+ GB (8+ GB recomendado)
 - **Disco**: 2+ GB espacio libre
