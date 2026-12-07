@@ -51,8 +51,11 @@ export class TranscriptionApiService {
   }
 
   upload(file: File): Observable<HttpEvent<UploadResponse>> {
+    const relativePath = file.webkitRelativePath || file.name;
     return this.http.post<UploadResponse>('/api/files', file, {
-      headers: this.headers.set('X-Filename', encodeURIComponent(file.name)),
+      headers: this.headers
+        .set('X-Filename', encodeURIComponent(file.name))
+        .set('X-Relative-Path', encodeURIComponent(relativePath)),
       observe: 'events',
       reportProgress: true,
     });

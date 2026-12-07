@@ -6,7 +6,7 @@ import logging
 import math
 import mimetypes
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import tempfile
@@ -17,6 +17,7 @@ from urllib.parse import quote, unquote, urlparse
 import uuid
 
 from transcribe.job import TranscriptionJob, JobStatus
+from transcribe.media import validate_audio_file
 from transcribe.settings import OutputFormat, TranscriptStyle, TranscriptionSettings
 from ui.event_bus import EventBus, EventType
 
@@ -113,6 +114,28 @@ def _safe_filename(value):
     return value
 
 
+def _safe_relative_filename(value):
+    value = unquote(str(value or "")).replace("\\", "/")
+    if not value or value.startswith("/") or re.match(r"^[A-Za-z]:", value):
+        raise ValueError("La ruta relativa del archivo no es válida.")
+    parts = value.split("/")
+    if any(not part or part in {".", ".."} for part in parts):
+        raise ValueError("La ruta relativa del archivo no es válida.")
+    forbidden = set('<>:"|?*')
+    reserved_names = {"CON", "PRN", "AUX", "NUL"} | {
+        f"{prefix}{number}" for prefix in ("COM", "LPT") for number in range(1, 10)
+    }
+    for part in parts:
+        if (
+            part != part.rstrip(" .")
+            or any(ord(char) < 32 or ord(char) == 127 or char in forbidden for char in part)
+            or part.split(".", 1)[0].upper() in reserved_names
+        ):
+            raise ValueError("La ruta relativa contiene un nombre no válido.")
+    parts[-1] = _safe_filename(parts[-1])
+    return PurePosixPath(*parts)
+
+
 def _validate_settings(raw):
     if not isinstance(raw, dict):
         raise ValueError("La configuración debe ser un objeto JSON.")
@@ -140,7 +163,7 @@ def _validate_settings(raw):
 
 class TranscriptionService:
     """Owns the in-memory queue, worker and app-private upload/output folders."""
-    def __init__(self, data_dir, device="cpu", default_model="small", worker_factory=None):
+    def __init__(self, data_dir, device="cpu", default_model="small", worker_factory=None, media_validator=None):
         self.data_dir = Path(data_dir).resolve()
         self.upload_dir = self.data_dir / "web_uploads"
         self.output_dir = self.data_dir / "Transcripciones"
@@ -156,6 +179,7 @@ class TranscriptionService:
             logger.warning("No se pudo leer la configuración web; se usarán los valores predeterminados.")
         self.device = device
         self.worker_factory = worker_factory
+        self.media_validator = media_validator or validate_audio_file
         self._lock = threading.RLock()
         self._jobs = {}
         self._pending = deque()
@@ -165,8 +189,8 @@ class TranscriptionService:
         self._events = EventBus()
         self._stopping = False
 
-    def add_stream(self, filename, stream, length):
-        safe_name = _safe_filename(filename)
+    def add_stream(self, filename, stream, length, relative_path=None):
+        safe_path = _safe_relative_filename(relative_path if relative_path is not None else filename)
         if length <= 0:
             raise ValueError("El archivo está vacío.")
         if length > shutil.disk_usage(self.upload_dir).free:
@@ -174,9 +198,10 @@ class TranscriptionService:
         job_id = str(uuid.uuid4())
         staging = self.upload_dir / job_id
         staging.mkdir(mode=0o700)
-        target = staging / safe_name
+        target = staging.joinpath(*safe_path.parts)
         remaining = length
         try:
+            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             with target.open("xb") as output:
                 while remaining:
                     chunk = stream.read(min(CHUNK_SIZE, remaining))
@@ -186,9 +211,14 @@ class TranscriptionService:
                     remaining -= len(chunk)
                 output.flush()
                 os.fsync(output.fileno())
+            validation = self.media_validator(target)
+            if not validation["valid"]:
+                raise ValueError(
+                    f"El archivo no contiene audio/vídeo válido: {validation['error'] or 'formato no reconocido'}"
+                )
             with self._lock:
                 self._jobs[job_id] = {
-                    "id": job_id, "name": safe_name, "path": target,
+                    "id": job_id, "name": safe_path.as_posix(), "path": target,
                     "staging": staging, "status": "queued", "progress": 0.0,
                     "message": "En cola", "eta": None, "output": None,
                     "error": None, "logs": [], "worker": None,
@@ -342,11 +372,15 @@ class TranscriptionService:
         source = Path(source)
         if not source.is_file():
             raise FileNotFoundError(f"No se encontró la transcripción generada: {source}")
-        base = source.name
-        destination = self.output_dir / base
+        try:
+            relative = source.resolve().relative_to(Path(record["staging"]).resolve())
+        except ValueError as exc:
+            raise ValueError("La transcripción generada está fuera de su carpeta temporal.") from exc
+        destination = self.output_dir.joinpath(*relative.parts)
+        destination.parent.mkdir(parents=True, exist_ok=True)
         number = 2
         while destination.exists():
-            destination = self.output_dir / f"{source.stem} ({number}){source.suffix}"
+            destination = destination.with_name(f"{source.stem} ({number}){source.suffix}")
             number += 1
         temporary = self.output_dir / f".{uuid.uuid4().hex}.tmp"
         try:
@@ -574,7 +608,8 @@ def create_local_server(service, host=HOST, port=0, token=None, web_root=None, l
                     if length <= 0:
                         raise ValueError("El archivo está vacío.")
                     filename = self.headers.get("X-Filename", "")
-                    job_id = service.add_stream(filename, self.rfile, length)
+                    relative_path = self.headers.get("X-Relative-Path")
+                    job_id = service.add_stream(filename, self.rfile, length, relative_path)
                     self._json(201, {"id": job_id})
                 elif path == "/api/start":
                     service.start_queue()
@@ -677,5 +712,5 @@ def start_local_server(
     )
     monitor_thread.start()
     if open_browser:
-        webbrowser.open(url)
+        webbrowser.open(url, new=0)
     return server, url, thread

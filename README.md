@@ -136,10 +136,13 @@ La aplicación inicia el backend local y abre Angular en el navegador predetermi
 - ✅ **Transcripción Local**: Sin enviar datos a la nube
 - ✅ **Múltiples Formatos**: MP3, WAV, MP4, MOV, FLAC, OGG, M4A, AAC, WMA
 - ✅ **Procesamiento por lotes**: Selecciona o arrastra varios archivos multimedia
+- ✅ **Carpetas completas**: «Añadir carpeta» busca medios también en subcarpetas y conserva esa estructura en `Transcripciones`
 - ✅ **Segmentación Inteligente**: Divide archivos largos automáticamente
 - ✅ **Formatos de Salida**: TXT, SRT, VTT, DOCX, ODT
 - ✅ **Interfaz Angular local**: cola, progreso, pausa/reanudación, cancelación y descarga
 - ✅ **Auto-detección**: Selecciona automáticamente CPU o GPU
+
+La selección de carpetas usa la capacidad `webkitdirectory` disponible en navegadores de escritorio actuales. Si el navegador no ofrece esa capacidad, se pueden arrastrar archivos o seleccionarlos individualmente. Solo se encolan los formatos admitidos cuyo contenido se puede decodificar como audio/vídeo; los demás se omiten o muestran un error.
 
 ## 📦 ¿Qué Hace el Instalador?
 

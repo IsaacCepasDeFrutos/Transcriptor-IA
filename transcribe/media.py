@@ -1,10 +1,13 @@
 """Media decoding helpers that only require the bundled FFmpeg executable."""
 
 import io
+import logging
 import subprocess
 
 from pydub import AudioSegment
 from pydub.exceptions import CouldntDecodeError
+
+logger = logging.getLogger(__name__)
 
 
 def load_audio_segment(file_path):
@@ -29,3 +32,36 @@ def load_audio_segment(file_path):
             f"(código {result.returncode}):\n{detail}"
         )
     return AudioSegment.from_file(io.BytesIO(result.stdout), format="wav")
+
+
+def validate_audio_file(file_path):
+    """Validate that a supported file contains decodable audio and return its properties."""
+    try:
+        audio = load_audio_segment(file_path)
+        duration = len(audio) / 1000.0
+        channels = audio.channels
+        frame_rate = audio.frame_rate
+
+        logger.info(
+            "Archivo válido: %s - Duración: %.2fs, Canales: %s, Rate: %sHz",
+            file_path,
+            duration,
+            channels,
+            frame_rate,
+        )
+        return {
+            "valid": True,
+            "duration": duration,
+            "channels": channels,
+            "frame_rate": frame_rate,
+            "error": None,
+        }
+    except Exception as exc:
+        logger.error("Archivo inválido %s: %s", file_path, exc)
+        return {
+            "valid": False,
+            "duration": None,
+            "channels": None,
+            "frame_rate": None,
+            "error": str(exc),
+        }

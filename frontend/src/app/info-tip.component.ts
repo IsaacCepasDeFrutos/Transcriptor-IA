@@ -1,4 +1,4 @@
-import { Component, ElementRef, Input } from '@angular/core';
+import { ChangeDetectorRef, Component, ElementRef, HostListener, Input, inject } from '@angular/core';
 
 @Component({
   selector: 'app-info-tip',
@@ -29,6 +29,8 @@ import { Component, ElementRef, Input } from '@angular/core';
       <span
         class="info-tip__content"
         [id]="tooltipId"
+        [style.left.px]="tooltipPosition.left"
+        [style.top.px]="tooltipPosition.top"
         role="tooltip"
         [hidden]="!isOpen"
       >{{ explanation }}</span>
@@ -38,11 +40,13 @@ import { Component, ElementRef, Input } from '@angular/core';
 })
 export class InfoTipComponent {
   private static nextId = 0;
+  private readonly changeDetector = inject(ChangeDetectorRef);
 
   @Input({ required: true }) topic = '';
   @Input({ required: true }) explanation = '';
 
   readonly tooltipId = `transcriptor-info-${InfoTipComponent.nextId++}`;
+  tooltipPosition = { left: 8, top: 8 };
   private hovered = false;
   private focused = false;
   private pinned = false;
@@ -57,6 +61,7 @@ export class InfoTipComponent {
   onPointerEnter(event: PointerEvent): void {
     this.dismissed = false;
     this.hovered = event.pointerType !== 'touch';
+    this.updatePosition();
   }
 
   onPointerLeave(event: PointerEvent): void {
@@ -71,6 +76,13 @@ export class InfoTipComponent {
   onFocusIn(): void {
     this.dismissed = false;
     this.focused = true;
+    this.updatePosition();
+  }
+
+  @HostListener('window:resize')
+  @HostListener('window:scroll')
+  onViewportChange(): void {
+    this.updatePosition();
   }
 
   onFocusOut(event: FocusEvent): void {
@@ -94,8 +106,38 @@ export class InfoTipComponent {
   togglePinned(event: MouseEvent): void {
     this.dismissed = false;
     this.pinned = !this.pinned;
+    if (this.pinned) {
+      this.updatePosition();
+    }
     if (!this.pinned && event.currentTarget instanceof HTMLElement) {
       event.currentTarget.blur();
     }
+  }
+
+  private updatePosition(): void {
+    if (!this.isOpen) {
+      return;
+    }
+    window.requestAnimationFrame(() => {
+      const trigger = this.host.nativeElement.querySelector<HTMLElement>('.info-tip__trigger');
+      const tooltip = this.host.nativeElement.querySelector<HTMLElement>('.info-tip__content');
+      if (!trigger || !tooltip || tooltip.hidden) {
+        return;
+      }
+
+      const triggerRect = trigger.getBoundingClientRect();
+      const tooltipRect = tooltip.getBoundingClientRect();
+      const gutter = 8;
+      const gap = 6;
+      const maxLeft = Math.max(gutter, window.innerWidth - tooltipRect.width - gutter);
+      const left = Math.min(Math.max(triggerRect.left, gutter), maxLeft);
+      const below = triggerRect.bottom + gap;
+      const top = below + tooltipRect.height <= window.innerHeight - gutter
+        ? below
+        : Math.max(gutter, triggerRect.top - tooltipRect.height - gap);
+
+      this.tooltipPosition = { left, top };
+      this.changeDetector.detectChanges();
+    });
   }
 }

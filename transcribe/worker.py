@@ -6,7 +6,7 @@ from pathlib import Path
 import whisper
 from pydub import AudioSegment
 from transcribe.whisper_local import transcribe_file, transcribe_with_model
-from transcribe.media import load_audio_segment
+from transcribe.media import load_audio_segment, validate_audio_file
 import time
 from transcribe.job import TranscriptionJob
 from transcribe.settings import OutputFormat, TranscriptStyle
@@ -28,32 +28,6 @@ except Exception as e:
 from docx import Document
 from odf.opendocument import OpenDocumentText
 from odf.text import P
-
-def validate_audio_file(file_path):
-    """Valida que el archivo sea de audio/video válido y retorna información."""
-    try:
-        audio = load_audio_segment(file_path)
-        duration = len(audio) / 1000.0
-        channels = audio.channels
-        frame_rate = audio.frame_rate
-        
-        logger.info(f"Archivo válido: {file_path} - Duración: {duration:.2f}s, Canales: {channels}, Rate: {frame_rate}Hz")
-        return {
-            'valid': True,
-            'duration': duration,
-            'channels': channels,
-            'frame_rate': frame_rate,
-            'error': None
-        }
-    except Exception as e:
-        logger.error(f"Archivo inválido {file_path}: {e}")
-        return {
-            'valid': False,
-            'duration': None,
-            'channels': None,
-            'frame_rate': None,
-            'error': str(e)
-        }
 
 def get_audio_duration(file_path):
     """Obtiene la duración del archivo en segundos usando pydub."""

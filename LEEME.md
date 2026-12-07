@@ -35,6 +35,7 @@ Convierte archivos de **audio** y **video** en **texto escrito** de forma autom�
 - ⚡ Rápido y preciso gracias a OpenAI Whisper
 - 🎯 Interfaz Angular local en el navegador, sin servicios alojados
 - 📋 Cola por lotes con progreso, pausa, reanudación, cancelación y descarga
+- 📂 Selección recursiva de carpetas completas; las transcripciones conservan las subcarpetas
 - 🔒 El botón de cierre detiene el backend; cerrar la última pestaña del navegador lo detiene al expirar el heartbeat (normalmente unos 6 minutos)
 
 ### 📂 Formatos Soportados
@@ -42,12 +43,14 @@ Convierte archivos de **audio** y **video** en **texto escrito** de forma autom�
 **Audio:** MP3, WAV, M4A, FLAC, OGG, WMA, AAC  
 **Video:** MP4, AVI, MKV, MOV, WMV, FLV, WEBM
 
+Al añadir una carpeta se omiten los formatos no admitidos y se valida que el contenido de cada archivo sea audio/vídeo decodificable antes de encolarlo; los archivos de texto, imágenes y medios dañados no entran en la cola y se informa del error. La selección de carpetas requiere un navegador de escritorio actual compatible con `webkitdirectory`. Si no aparece «Añadir carpeta», puedes arrastrar los archivos o seleccionarlos de forma individual.
+
 ---
 
 ## 📖 Cómo Usar la Aplicación
 
 1. **Abre la aplicación** (`TranscriptorIA.exe`, `TranscriptorIA.app` o el lanzador instalado)
-2. **Selecciona uno o varios archivos** de audio o video en la interfaz local
+2. **Selecciona archivos o pulsa «Añadir carpeta»** para incluir los medios de una carpeta y sus subcarpetas
 3. **Configura el modelo, idioma y formato** de la transcripción
 4. **Haz click en "Iniciar cola"**
 5. **Espera** a que termine (el tiempo depende de la duración del archivo)

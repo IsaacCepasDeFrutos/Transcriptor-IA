@@ -25,12 +25,40 @@
           id="files"
           type="file"
           multiple
-          accept="audio/*,video/*,.mkv,.flv,.wmv,.m4a,.wma,.opus,.aiff,.amr,.ac3,.mka,.mpa,.mp2,.caf,.m2ts,.mts,.ts,.3gp,.3g2"
+          accept=".wav,.mp3,.m4a,.aac,.flac,.ogg,.opus,.wma,.aiff,.aif,.amr,.ac3,.mka,.mpa,.mp2,.caf,.mp4,.m4v,.mov,.mkv,.avi,.wmv,.flv,.webm,.mpeg,.mpg,.3gp,.3g2,.ts,.m2ts,.mts"
           [disabled]="uploading || shuttingDown"
           (change)="onFileSelection($event)"
         >
+        <button
+          *ngIf="folderSelectionSupported"
+          class="secondary"
+          type="button"
+          [disabled]="uploading || shuttingDown"
+          (click)="folderInput.click()"
+        >Añadir carpeta</button>
+        <input
+          #folderInput
+          class="visually-hidden"
+          type="file"
+          webkitdirectory
+          directory
+          multiple
+          aria-hidden="true"
+          tabindex="-1"
+          [disabled]="uploading || shuttingDown"
+          (change)="onFolderSelection($event)"
+        >
         <p class="muted">Puedes añadir varios archivos. Las cargas se guardan temporalmente en este equipo.</p>
-        <p *ngIf="selectedFiles.length" class="selected">{{ selectedFiles.length }} archivo(s) seleccionado(s)</p>
+        <p *ngIf="!folderSelectionSupported" class="muted">
+          Este navegador no permite seleccionar carpetas; puedes arrastrar sus archivos o seleccionarlos individualmente.
+        </p>
+        <p *ngIf="selectedFiles.length || skippedFileCount" class="selected" role="status">
+          {{ selectedFiles.length }} archivo(s) multimedia compatible(s) seleccionado(s)
+          <span *ngIf="skippedFileCount">; {{ skippedFileCount }} incompatible(s) omitido(s)</span>
+        </p>
+        <p *ngIf="skippedFileExamples.length" class="muted">
+          Ejemplos omitidos: {{ skippedFileExamples.join(', ') }}
+        </p>
       </div>
       <div class="actions">
         <button type="button" [disabled]="uploading || shuttingDown" (click)="addFiles()">Añadir a la cola</button>

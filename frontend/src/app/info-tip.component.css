@@ -43,11 +43,14 @@
 }
 
 .info-tip__content {
+  position: fixed;
+  z-index: 10000;
   display: block;
   box-sizing: border-box;
-  width: min(18rem, 100%);
-  max-width: calc(100vw - 3rem);
-  margin: .35em 0;
+  width: min(18rem, calc(100vw - 1rem));
+  max-width: calc(100vw - 1rem);
+  max-height: calc(100vh - 1rem);
+  margin: 0;
   padding: .5em .65em;
   border: 1px solid #cbd6e8;
   border-radius: 8px;
@@ -57,6 +60,7 @@
   font-size: .82em;
   font-weight: 400;
   line-height: 1.4;
+  overflow: auto;
   overflow-wrap: anywhere;
   text-align: left;
 }

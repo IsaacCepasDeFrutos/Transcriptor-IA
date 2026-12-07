@@ -18,6 +18,7 @@ from ui.web import (
     ClientLeaseRegistry,
     TranscriptionService,
     _safe_filename,
+    _safe_relative_filename,
     create_local_server,
     default_web_root,
     start_local_server,
@@ -164,7 +165,11 @@ class PackagedPathTests(unittest.TestCase):
 class LocalWebTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
-        self.service = TranscriptionService(self.temp.name, worker_factory=FakeWorker)
+        self.service = TranscriptionService(
+            self.temp.name,
+            worker_factory=FakeWorker,
+            media_validator=lambda _path: {"valid": True, "error": None},
+        )
         self.web_root = Path(self.temp.name) / "web"
         self.web_root.mkdir()
         (self.web_root / "index.html").write_text(
@@ -197,14 +202,59 @@ class LocalWebTests(unittest.TestCase):
     def test_launcher_waits_for_loopback_server_before_opening_browser(self):
         self.assertEqual(self.url.split(":")[1].strip("/"), "127.0.0.1")
         with patch("webbrowser.open", return_value=True) as open_browser:
-            from ui.web import start_local_server
             server, url, thread = start_local_server(
                 self.service, open_browser=True, web_root=self.web_root,
             )
             try:
-                open_browser.assert_called_once_with(url)
+                open_browser.assert_called_once_with(url, new=0)
                 with urlopen(url + "health", timeout=2) as response:
                     self.assertEqual(response.status, 200)
+            finally:
+                server.shutdown()
+                server.server_close()
+
+    def test_queue_and_model_progress_do_not_open_another_browser_tab(self):
+        class ModelLoadingWorker(FakeWorker):
+            def run(self):
+                self.event_bus.emit(EventType.LOG, "Cargando modelo Whisper")
+                super().run()
+
+        self.service.worker_factory = ModelLoadingWorker
+        with patch("webbrowser.open", return_value=True) as open_browser:
+            server, url, thread = start_local_server(
+                self.service, open_browser=True, web_root=self.web_root,
+            )
+            try:
+                open_browser.assert_called_once_with(url, new=0)
+                origin = url.rstrip("/")
+                token_headers = {
+                    "Origin": origin,
+                    "X-Transcriptor-Token": server.transcriptor_token,
+                }
+                upload = Request(
+                    origin + "/api/files",
+                    data=b"audio",
+                    method="POST",
+                    headers={**token_headers, "X-Filename": "model.wav", "Content-Length": "5"},
+                )
+                job_id = json.load(urlopen(upload, timeout=2))["id"]
+                start = Request(
+                    origin + "/api/start",
+                    data=b"",
+                    method="POST",
+                    headers={**token_headers, "Content-Length": "0"},
+                )
+                with urlopen(start, timeout=2) as response:
+                    self.assertEqual(response.status, 202)
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline:
+                    job = next(item for item in self.service.state()["jobs"] if item["id"] == job_id)
+                    if job["status"] in {"done", "error"}:
+                        break
+                    time.sleep(0.01)
+                self.assertEqual(job["status"], "done")
+                self.assertIn("Cargando modelo Whisper", job["logs"])
+                open_browser.assert_called_once_with(url, new=0)
             finally:
                 server.shutdown()
                 server.server_close()
@@ -293,6 +343,10 @@ class LocalWebTests(unittest.TestCase):
 
     def test_upload_stream_queues_file_and_rejects_unsafe_names(self):
         self.assertEqual(_safe_filename("..\\private.wav"), "private.wav")
+        self.assertEqual(
+            _safe_relative_filename("grabaciones/reunión/voz.wav").as_posix(),
+            "grabaciones/reunión/voz.wav",
+        )
         with self.assertRaises(ValueError):
             _safe_filename("../private.txt")
         response = self.request(
@@ -303,6 +357,99 @@ class LocalWebTests(unittest.TestCase):
         record = self.service._jobs[job_id]
         self.assertEqual(record["path"].read_bytes(), b"audio bytes")
         self.assertEqual(self.service.state()["jobs"][0]["status"], "queued")
+
+    def test_folder_upload_preserves_subdirectories_in_staging_and_output(self):
+        relative_path = "Curso/subtema/grabación.wav"
+        response = self.request(
+            "/api/files", "POST", b"audio bytes",
+            self.auth({
+                "X-Filename": "grabación.wav",
+                "X-Relative-Path": quote(relative_path, safe=""),
+                "Content-Length": "11",
+            }),
+        )
+        job_id = json.load(response)["id"]
+        record = self.service._jobs[job_id]
+        self.assertEqual(record["name"], relative_path)
+        self.assertEqual(record["path"].relative_to(record["staging"]).as_posix(), relative_path)
+
+        self.request("/api/start", "POST", b"", self.auth({"Content-Length": "0"})).close()
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            job = next(item for item in self.service.state()["jobs"] if item["id"] == job_id)
+            if job["status"] in {"done", "error"}:
+                break
+            time.sleep(0.02)
+        self.assertEqual(job["status"], "done")
+        self.assertTrue((self.service.output_dir / "Curso/subtema/grabación.txt").is_file())
+
+    def test_folder_upload_rejects_traversal_and_cross_platform_names(self):
+        initial_count = len(self.service._jobs)
+        for unsafe_path in (
+            "../escape.wav",
+            "folder/../../escape.wav",
+            "/absolute/escape.wav",
+            "C:/escape.wav",
+            "folder/NUL.wav",
+            "folder/unsupported.pdf",
+        ):
+            with self.subTest(path=unsafe_path):
+                with self.assertRaises(HTTPError) as error:
+                    self.request(
+                        "/api/files", "POST", b"audio",
+                        self.auth({
+                            "X-Filename": "escape.wav",
+                            "X-Relative-Path": quote(unsafe_path, safe=""),
+                            "Content-Length": "5",
+                        }),
+                    )
+                self.assertEqual(error.exception.code, 400)
+                error.exception.close()
+        self.assertEqual(len(self.service._jobs), initial_count)
+
+    def test_mixed_nested_folder_upload_queues_only_decodable_media(self):
+        self.service.media_validator = lambda path: {
+            "valid": path.read_bytes().startswith(b"decoded-media:"),
+            "error": "No se pudo decodificar una pista de audio o vídeo.",
+        }
+        selected_folder = "Curso"
+        files = (
+            ("audio/voz.wav", b"decoded-media: valid wav"),
+            ("documentos/notas.txt", b"texto plano"),
+            ("imagenes/foto.png", b"\x89PNG\r\n\x1a\n"),
+            ("subcarpeta/no-audio.mp3", b"texto renombrado como mp3"),
+        )
+        queued = []
+        rejected = []
+        for relative_path, content in files:
+            path = f"{selected_folder}/{relative_path}"
+            try:
+                response = self.request(
+                    "/api/files", "POST", content,
+                    self.auth({
+                        "X-Filename": Path(path).name,
+                        "X-Relative-Path": quote(path, safe=""),
+                        "Content-Length": str(len(content)),
+                    }),
+                )
+                queued.append(json.load(response)["id"])
+            except HTTPError as error:
+                self.assertEqual(error.code, 400)
+                error.close()
+                rejected.append(path)
+
+        jobs = self.service.state()["jobs"]
+        self.assertEqual([job["id"] for job in jobs], queued)
+        self.assertEqual([job["name"] for job in jobs], ["Curso/audio/voz.wav"])
+        self.assertCountEqual(
+            rejected,
+            [
+                "Curso/documentos/notas.txt",
+                "Curso/imagenes/foto.png",
+                "Curso/subcarpeta/no-audio.mp3",
+            ],
+        )
+        self.assertEqual(jobs[0]["status"], "queued")
 
     def test_mutation_requires_origin_and_token(self):
         with self.assertRaises(HTTPError) as error:
