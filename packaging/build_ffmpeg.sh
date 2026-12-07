@@ -44,6 +44,8 @@ if [[ "$(uname -s)" == MINGW* ]]; then
         --arch=x86_64
         --enable-cross-compile
         --cross-prefix=x86_64-w64-mingw32-
+        --ar=ar
+        --ranlib=ranlib
         --extra-ldflags=-static
     )
 fi
