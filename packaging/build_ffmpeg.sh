@@ -44,8 +44,10 @@ if [[ "$(uname -s)" == MINGW* ]]; then
         --arch=x86_64
         --enable-cross-compile
         --cross-prefix=x86_64-w64-mingw32-
+        # MSYS2 exposes these binutils without the target-triple prefix.
         --ar=ar
         --ranlib=ranlib
+        --strip=strip
         --extra-ldflags=-static
     )
 fi
