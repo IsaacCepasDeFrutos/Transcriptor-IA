@@ -4,22 +4,21 @@
 
 ---
 
-## 🚀 Instalación (Solo 2 Pasos)
+## 🚀 Aplicación empaquetada
 
-### Paso 1: Instalar
-Haz **doble click** en:
-```
-📁 INSTALAR.bat
-```
-Espera 3-5 minutos mientras se instala todo automáticamente.
+Descarga el artefacto para tu sistema y arquitectura:
 
-### Paso 2: Usar
-Haz **doble click** en:
-```
-🔗 Transcriptor IA.lnk
-```
+- Windows x64: ZIP con `TranscriptorIA.exe` y todos sus recursos.
+- macOS Intel y Apple Silicon: ZIP con `TranscriptorIA.app`.
+- Debian/Ubuntu x86_64: paquete `.deb`.
+- Fedora/RHEL y otras distribuciones compatibles x86_64: paquete `.rpm`.
+- Arch Linux x86_64: `PKGBUILD` y archivo de aplicación requeridos por `makepkg`.
 
-**¡Eso es todo!** La aplicación está lista para usar.
+Los paquetes Linux se construyen para x86_64 con glibc 2.35 o posterior.
+
+Abre el ejecutable, la app o el paquete instalado para iniciar el backend local y la interfaz en el navegador predeterminado. La aplicación empaquetada no requiere Python, Node.js ni FFmpeg instalados.
+
+Los paquetes no están firmados ni notarizados. Windows SmartScreen puede mostrar una advertencia y macOS Gatekeeper puede solicitar autorización manual.
 
 ---
 
@@ -31,33 +30,38 @@ Convierte archivos de **audio** y **video** en **texto escrito** de forma autom�
 
 - 📝 Transcribe audio y video a texto
 - 🌍 Soporta múltiples idiomas (español, inglés, francés, alemán, etc.)
-- 💻 Funciona completamente **offline** (sin internet)
+- 💻 El procesamiento es **local**; tras instalar y descargar el modelo, transcribir no necesita internet
 - 🔒 **Privacidad total**: tus archivos nunca salen de tu computadora
 - ⚡ Rápido y preciso gracias a OpenAI Whisper
-- 🎯 Interfaz simple y fácil de usar
+- 🎯 Interfaz Angular local en el navegador, sin servicios alojados
+- 📋 Cola por lotes con progreso, pausa, reanudación, cancelación y descarga
+- 📂 Selección recursiva de carpetas completas; las transcripciones conservan las subcarpetas
+- 🔒 El botón de cierre detiene el backend; cerrar la última pestaña del navegador lo detiene al expirar el heartbeat (normalmente unos 6 minutos)
 
 ### 📂 Formatos Soportados
 
 **Audio:** MP3, WAV, M4A, FLAC, OGG, WMA, AAC  
 **Video:** MP4, AVI, MKV, MOV, WMV, FLV, WEBM
 
+Al añadir una carpeta se omiten los formatos no admitidos y se valida que el contenido de cada archivo sea audio/vídeo decodificable antes de encolarlo; los archivos de texto, imágenes y medios dañados no entran en la cola y se informa del error. La selección de carpetas requiere un navegador de escritorio actual compatible con `webkitdirectory`. Si no aparece «Añadir carpeta», puedes arrastrar los archivos o seleccionarlos de forma individual.
+
 ---
 
 ## 📖 Cómo Usar la Aplicación
 
-1. **Abre la aplicación** (doble click en `Transcriptor IA.lnk`)
-2. **Selecciona un archivo** de audio o video
-3. **Elige el idioma** de la transcripción
-4. **Haz click en "Transcribir"**
+1. **Abre la aplicación** (`TranscriptorIA.exe`, `TranscriptorIA.app` o el lanzador instalado)
+2. **Selecciona archivos o pulsa «Añadir carpeta»** para incluir los medios de una carpeta y sus subcarpetas
+3. **Configura el modelo, idioma y formato** de la transcripción
+4. **Haz click en "Iniciar cola"**
 5. **Espera** a que termine (el tiempo depende de la duración del archivo)
-6. **Guarda el resultado** en formato TXT o SRT
+6. **Descarga el resultado** desde la fila del trabajo completado
 
 ---
 
 ## ❓ Preguntas Frecuentes
 
 ### ¿Necesito internet?
-**No.** La aplicación funciona completamente offline.
+La transcripción es local. La descarga de la aplicación y la primera descarga del modelo Whisper necesitan internet; después el modelo queda en caché local.
 
 ### ¿Mis archivos se suben a algún servidor?
 **No.** Todo se procesa en tu computadora. Tus archivos nunca salen de aquí.
@@ -75,15 +79,15 @@ Español, inglés, francés, alemán, italiano, portugués, holandés, polaco, r
 Es normal en computadoras sin GPU. La primera vez que transcribes puede tardar más porque descarga el modelo de IA (una sola vez).
 
 ### ¿Puedo transcribir varios archivos a la vez?
-Actualmente no, pero es una funcionalidad que se agregará pronto.
+Sí. Se procesan en secuencia desde la cola.
 
 ---
 
 ## 🛠️ Solución de Problemas
 
 ### "No se puede abrir la aplicación"
-- Verifica que hayas ejecutado `INSTALAR.bat` primero
-- Si el problema persiste, haz click derecho en `INSTALAR.bat` → "Ejecutar como administrador"
+- Windows: confirma la advertencia de SmartScreen si confías en el artefacto descargado.
+- macOS: autoriza la app en Gatekeeper; los paquetes actuales no incluyen firma ni notarización.
 
 ### "Error al transcribir"
 - Verifica que el archivo no esté dañado

@@ -2,6 +2,7 @@
 import whisper
 from pathlib import Path
 from pydub import AudioSegment
+from transcribe.media import load_audio_segment
 from typing import Optional
 import logging
 import time
@@ -69,7 +70,7 @@ def transcribe_file(model_name: str, device: str, file_path: str, segment: tuple
             start, end = segment
             print(f"Extrayendo segmento {start}s - {end}s...")
             logger.info(f"[transcribe_file] Cargando archivo de audio: {file_path}")
-            audio = AudioSegment.from_file(file_path)
+            audio = load_audio_segment(file_path)
             logger.info(f"[transcribe_file] Audio cargado, duracion: {len(audio)/1000}s")
             
             audio_segment = audio[start*1000:end*1000]  # convertir a milisegundos
@@ -200,7 +201,7 @@ def transcribe_with_model(model, file_path: str, segment: Optional[tuple] = None
             start, end = segment
             
             logger.info(f"[transcribe_with_model] Cargando audio...")
-            audio = AudioSegment.from_file(file_path)
+            audio = load_audio_segment(file_path)
             logger.info(f"[transcribe_with_model] Audio cargado: {len(audio)/1000}s")
             
             audio_segment = audio[start * 1000:end * 1000]

@@ -38,13 +38,17 @@ def get_base_path():
 
 def get_resource_path(relative_path):
     """Obtiene ruta absoluta a un recurso (funciona en dev y en .exe)."""
-    if is_frozen():
-        # PyInstaller crea una carpeta temporal y guarda el path en _MEIPASS
-        base_path = Path(sys._MEIPASS)
-    else:
-        base_path = Path(__file__).parent
-    
-    return base_path / relative_path
+    resource = Path(relative_path)
+    if not is_frozen():
+        return Path(__file__).parent / resource
+
+    executable_dir = Path(sys.executable).parent
+    candidates = (
+        Path(sys._MEIPASS) / resource,
+        executable_dir / resource,
+        executable_dir.parent / "Resources" / resource,
+    )
+    return next((path for path in candidates if path.exists()), candidates[0])
 
 def get_user_data_dir():
     """Obtiene directorio para datos de usuario (config, cache, etc)."""
@@ -154,7 +158,7 @@ def configure_whisper_cache():
     cache_dir = get_user_data_dir() / 'models'
     cache_dir.mkdir(parents=True, exist_ok=True)
     
-    os.environ['WHISPER_CACHE'] = str(cache_dir)
+    os.environ['XDG_CACHE_HOME'] = str(cache_dir)
     torch.hub.set_dir(str(cache_dir / 'torch'))
     
     logger.info(f"[CONFIG] Cache de modelos Whisper: {cache_dir}")

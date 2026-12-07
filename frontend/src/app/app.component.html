@@ -1,0 +1,205 @@
+<div class="page">
+  <header class="topbar">
+    <div>
+      <h1>Transcriptor IA</h1>
+      <p>Transcripción local: los archivos se procesan en este equipo y no se envían a servicios externos.</p>
+    </div>
+    <button class="danger" type="button" [disabled]="shuttingDown" (click)="closeApplication()">
+      Cerrar aplicación
+    </button>
+  </header>
+
+  <main>
+    <section class="card">
+      <h2>Añadir archivos multimedia</h2>
+      <div
+        class="dropzone"
+        [class.dragging]="draggingFiles"
+        (dragover)="onDragOver($event)"
+        (dragleave)="onDragLeave($event)"
+        (drop)="onDrop($event)"
+      >
+        <label for="files">Selecciona o arrastra archivos de audio y vídeo</label>
+        <input
+          #filesInput
+          id="files"
+          type="file"
+          multiple
+          accept=".wav,.mp3,.m4a,.aac,.flac,.ogg,.opus,.wma,.aiff,.aif,.amr,.ac3,.mka,.mpa,.mp2,.caf,.mp4,.m4v,.mov,.mkv,.avi,.wmv,.flv,.webm,.mpeg,.mpg,.3gp,.3g2,.ts,.m2ts,.mts"
+          [disabled]="uploading || shuttingDown"
+          (change)="onFileSelection($event)"
+        >
+        <button
+          *ngIf="folderSelectionSupported"
+          class="secondary"
+          type="button"
+          [disabled]="uploading || shuttingDown"
+          (click)="folderInput.click()"
+        >Añadir carpeta</button>
+        <input
+          #folderInput
+          class="visually-hidden"
+          type="file"
+          webkitdirectory
+          directory
+          multiple
+          aria-hidden="true"
+          tabindex="-1"
+          [disabled]="uploading || shuttingDown"
+          (change)="onFolderSelection($event)"
+        >
+        <p class="muted">Puedes añadir varios archivos. Las cargas se guardan temporalmente en este equipo.</p>
+        <p *ngIf="!folderSelectionSupported" class="muted">
+          Este navegador no permite seleccionar carpetas; puedes arrastrar sus archivos o seleccionarlos individualmente.
+        </p>
+        <p *ngIf="selectedFiles.length || skippedFileCount" class="selected" role="status">
+          {{ selectedFiles.length }} archivo(s) multimedia compatible(s) seleccionado(s)
+          <span *ngIf="skippedFileCount">; {{ skippedFileCount }} incompatible(s) omitido(s)</span>
+        </p>
+        <p *ngIf="skippedFileExamples.length" class="muted">
+          Ejemplos omitidos: {{ skippedFileExamples.join(', ') }}
+        </p>
+      </div>
+      <div class="actions">
+        <button type="button" [disabled]="uploading || shuttingDown" (click)="addFiles()">Añadir a la cola</button>
+        <button type="button" [disabled]="!hasQueuedJobs || shuttingDown" (click)="startQueue()">Iniciar cola</button>
+        <button
+          type="button"
+          class="secondary"
+          [disabled]="!activeJob || !['running', 'paused'].includes(activeJob.status) || shuttingDown"
+          (click)="activeJob && jobAction(activeJob, activeJob.status === 'paused' ? 'resume' : 'pause')"
+        >{{ activeJob?.status === 'paused' ? 'Reanudar' : 'Pausar' }}</button>
+        <button
+          type="button"
+          class="danger"
+          [disabled]="!activeJob || !['running', 'paused', 'cancelling'].includes(activeJob.status) || shuttingDown"
+          (click)="activeJob && jobAction(activeJob, 'cancel')"
+        >Cancelar</button>
+        <span class="muted">{{ queuedCount }} archivo(s) pendientes o activos</span>
+      </div>
+      <p *ngIf="uploadProgress" class="muted" role="status">{{ uploadProgress }}</p>
+      <p *ngIf="notice" class="notice" [class.error]="noticeIsError" role="status">{{ notice }}</p>
+    </section>
+
+    <section class="card">
+      <h2>Configuración de transcripción</h2>
+      <div class="settings">
+        <div class="setting">
+          <div class="setting-heading">
+            <app-info-tip
+              topic="el modelo Whisper"
+              explanation="Whisper es el sistema que reconoce la voz y la convierte en texto. Los modelos pequeños suelen tardar menos y usar menos memoria; los grandes pueden captar más detalles y necesitan más recursos."
+            ><label infoTrigger for="model">Modelo Whisper</label></app-info-tip>
+          </div>
+          <select id="model" [(ngModel)]="settings.model">
+            <option value="tiny">tiny</option><option value="base">base</option><option value="small">small</option>
+            <option value="medium">medium</option><option value="large">large</option>
+          </select>
+        </div>
+        <div class="setting">
+          <div class="setting-heading">
+            <app-info-tip
+              topic="el formato de salida"
+              explanation="TXT es texto simple; SRT y VTT son subtítulos con marcas de tiempo; DOCX y ODT son documentos que puedes editar."
+            ><label infoTrigger for="format">Formato de salida</label></app-info-tip>
+          </div>
+          <select id="format" [(ngModel)]="settings.format">
+            <option value="TXT">TXT</option><option value="SRT">SRT</option><option value="VTT">VTT</option>
+            <option value="DOCX">DOCX</option><option value="ODT">ODT</option>
+          </select>
+        </div>
+        <div class="setting">
+          <div class="setting-heading">
+            <app-info-tip
+              topic="el estilo del texto"
+              explanation="Elige entre recibir solo el texto o incluir marcas de tiempo para saber en qué momento se dijo cada frase."
+            ><label infoTrigger for="style">Estilo del texto</label></app-info-tip>
+          </div>
+          <select id="style" [(ngModel)]="settings.style">
+            <option value="PLAIN">Texto corrido</option><option value="TIMESTAMPED">Con marcas de tiempo</option>
+          </select>
+        </div>
+        <div class="setting">
+          <div class="setting-heading"><label for="language">Idioma</label></div>
+          <select id="language" [(ngModel)]="settings.language">
+            <option value="auto">Auto detectar</option><option value="es">Español</option><option value="en">English</option>
+            <option value="fr">Français</option><option value="de">Deutsch</option><option value="it">Italiano</option>
+            <option value="pt">Português</option><option value="ru">Русский</option><option value="zh">中文</option>
+            <option value="ja">日本語</option><option value="ko">한국어</option>
+          </select>
+        </div>
+        <div class="setting">
+          <div class="setting-heading">
+            <app-info-tip
+              topic="la temperatura"
+              explanation="Controla cuánto puede variar la elección de palabras. Un valor bajo suele dar resultados más consistentes; no se refiere a la temperatura del equipo."
+            ><label infoTrigger for="temperature">Temperatura: {{ settings.temperature | number:'1.1-1' }}</label></app-info-tip>
+          </div>
+          <input id="temperature" type="range" min="0" max="1" step="0.1" [(ngModel)]="settings.temperature">
+        </div>
+        <div class="setting">
+          <div class="setting-heading">
+            <app-info-tip
+              topic="la anchura de búsqueda"
+              explanation="Indica cuántas alternativas de palabras compara el modelo al transcribir. Un valor mayor puede tardar más y usar más recursos."
+            ><label infoTrigger for="beam">Anchura de búsqueda (1–10)</label></app-info-tip>
+          </div>
+          <input id="beam" type="number" min="1" max="10" [(ngModel)]="settings.beam_size">
+        </div>
+        <div class="checkbox-setting">
+          <app-info-tip
+            topic="el modo rápido"
+            explanation="Intenta dividir el audio en partes para agilizar la transcripción. Si esa función no está disponible, se procesa el archivo completo."
+            ><label infoTrigger class="checkbox" for="fast"><input id="fast" type="checkbox" [(ngModel)]="settings.fast_mode"> Modo rápido</label></app-info-tip>
+        </div>
+        <div class="checkbox-setting">
+          <app-info-tip
+            topic="la segmentación de archivos largos"
+            explanation="Divide el audio en fragmentos de hasta 60 segundos para procesarlo por partes. El archivo original no se modifica."
+            ><label infoTrigger class="checkbox" for="segments">
+            <input id="segments" type="checkbox" [(ngModel)]="settings.segment_videos">
+            Segmentar archivos largos
+            </label></app-info-tip>
+        </div>
+      </div>
+      <div class="actions">
+        <button class="secondary" type="button" [disabled]="savingSettings" (click)="saveSettings()">Guardar configuración</button>
+        <span class="muted" role="status">{{ settingsStatus }}</span>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Cola y estado</h2>
+      <p *ngIf="!state.jobs.length" class="muted">Aún no hay archivos en la cola.</p>
+      <article *ngFor="let job of state.jobs" class="job">
+        <div class="job-heading">
+          <span class="job-name">{{ job.name }}</span>
+          <span class="badge" [ngClass]="job.status">{{ job.message || job.status }}</span>
+        </div>
+        <progress [value]="job.progress" max="1" [attr.aria-label]="'Progreso de ' + job.name"></progress>
+        <div class="job-meta">
+          <span>{{ job.progress * 100 | number:'1.0-0' }}%</span>
+          <span *ngIf="job.error" class="error">{{ job.error }}</span>
+        </div>
+        <div class="actions job-actions">
+          <button *ngIf="job.status === 'running'" type="button" class="secondary" (click)="jobAction(job, 'pause')">Pausar</button>
+          <button *ngIf="job.status === 'paused'" type="button" class="secondary" (click)="jobAction(job, 'resume')">Reanudar</button>
+          <button *ngIf="isActive(job)" type="button" class="danger" (click)="jobAction(job, 'cancel')">
+            {{ job.status === 'queued' ? 'Quitar' : 'Cancelar' }}
+          </button>
+          <a *ngIf="job.output_name" class="button" [href]="'/api/jobs/' + job.id + '/output'" [download]="job.output_name">
+            Descargar {{ job.output_name }}
+          </a>
+        </div>
+        <pre *ngIf="job.logs.length" class="logs">{{ job.logs.slice(-4).join('\n') }}</pre>
+      </article>
+    </section>
+  </main>
+  <footer>
+    Servicio accesible únicamente desde este equipo
+    <app-info-tip
+      topic="127.0.0.1"
+      explanation="Es la dirección de bucle local: significa que el servicio solo acepta conexiones desde este equipo, no desde otros equipos de la red."
+    ><span infoTrigger>(127.0.0.1).</span></app-info-tip>
+  </footer>
+</div>

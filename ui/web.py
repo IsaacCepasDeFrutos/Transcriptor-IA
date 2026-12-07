@@ -1,0 +1,716 @@
+"""Loopback-only web interface for local transcription."""
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import logging
+import math
+import mimetypes
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import tempfile
+import sys
+import threading
+import time
+from urllib.parse import quote, unquote, urlparse
+import uuid
+
+from transcribe.job import TranscriptionJob, JobStatus
+from transcribe.media import validate_audio_file
+from transcribe.settings import OutputFormat, TranscriptStyle, TranscriptionSettings
+from ui.event_bus import EventBus, EventType
+
+logger = logging.getLogger(__name__)
+HOST = "127.0.0.1"
+CHUNK_SIZE = 1024 * 1024
+CLIENT_HEARTBEAT_SECONDS = 15
+CLIENT_LEASE_SECONDS = 300
+CLIENT_SHUTDOWN_GRACE_SECONDS = 60
+CLIENT_STARTUP_GRACE_SECONDS = 180
+CLIENT_MONITOR_INTERVAL_SECONDS = 5
+CLIENT_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{16,128}\Z")
+ALLOWED_EXTENSIONS = {
+    ".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma",
+    ".aiff", ".aif", ".amr", ".ac3", ".mka", ".mpa", ".mp2", ".caf",
+    ".mp4", ".m4v", ".mov", ".mkv", ".avi", ".wmv", ".flv", ".webm",
+    ".mpeg", ".mpg", ".3gp", ".3g2", ".ts", ".m2ts", ".mts",
+}
+DEFAULT_SETTINGS = {
+    "model": "small", "format": "TXT", "style": "PLAIN",
+    "fast_mode": False, "segment_videos": False, "language": "auto",
+    "temperature": 0.0, "beam_size": 5,
+}
+
+
+class ClientLeaseRegistry:
+    """Track browser tabs without relying on unload events."""
+    def __init__(
+        self,
+        lease_seconds=CLIENT_LEASE_SECONDS,
+        shutdown_grace_seconds=CLIENT_SHUTDOWN_GRACE_SECONDS,
+        startup_grace_seconds=CLIENT_STARTUP_GRACE_SECONDS,
+        clock=None,
+    ):
+        self.lease_seconds = lease_seconds
+        self.shutdown_grace_seconds = shutdown_grace_seconds
+        self.startup_grace_seconds = startup_grace_seconds
+        self._clock = clock or time.monotonic
+        self._lock = threading.Lock()
+        self._clients = {}
+        self._has_seen_client = False
+        self._no_clients_since = self._clock()
+
+    def heartbeat(self, client_id):
+        if not isinstance(client_id, str) or not CLIENT_ID_PATTERN.fullmatch(client_id):
+            raise ValueError("Identificador de pestaña no válido.")
+        now = self._clock()
+        with self._lock:
+            self._clients[client_id] = now
+            self._has_seen_client = True
+            self._no_clients_since = None
+
+    def should_shutdown(self):
+        now = self._clock()
+        with self._lock:
+            expired = [
+                client_id for client_id, last_seen in self._clients.items()
+                if now - last_seen >= self.lease_seconds
+            ]
+            for client_id in expired:
+                del self._clients[client_id]
+
+            if self._clients:
+                self._no_clients_since = None
+                return False
+
+            if self._no_clients_since is None:
+                self._no_clients_since = now
+            grace = self.shutdown_grace_seconds if self._has_seen_client else self.startup_grace_seconds
+            return now - self._no_clients_since >= grace
+
+
+def default_web_root():
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        executable_dir = Path(sys.executable).parent
+        candidates = (
+            Path(sys._MEIPASS) / "web",
+            executable_dir / "web",
+            executable_dir.parent / "Resources" / "web",
+        )
+        return next((path for path in candidates if (path / "index.html").is_file()), candidates[0])
+    return Path(__file__).with_name("web_dist") / "browser"
+
+
+def _safe_filename(value):
+    value = unquote(str(value or "")).replace("\\", "/")
+    value = value.rsplit("/", 1)[-1]
+    value = "".join(c for c in value if c >= " " and c not in "\x7f")
+    value = value.strip().strip(".")
+    if not value or value in {".", ".."}:
+        raise ValueError("El nombre del archivo no es válido.")
+    if Path(value).suffix.lower() not in ALLOWED_EXTENSIONS:
+        raise ValueError("Formato multimedia no compatible.")
+    return value
+
+
+def _safe_relative_filename(value):
+    value = unquote(str(value or "")).replace("\\", "/")
+    if not value or value.startswith("/") or re.match(r"^[A-Za-z]:", value):
+        raise ValueError("La ruta relativa del archivo no es válida.")
+    parts = value.split("/")
+    if any(not part or part in {".", ".."} for part in parts):
+        raise ValueError("La ruta relativa del archivo no es válida.")
+    forbidden = set('<>:"|?*')
+    reserved_names = {"CON", "PRN", "AUX", "NUL"} | {
+        f"{prefix}{number}" for prefix in ("COM", "LPT") for number in range(1, 10)
+    }
+    for part in parts:
+        if (
+            part != part.rstrip(" .")
+            or any(ord(char) < 32 or ord(char) == 127 or char in forbidden for char in part)
+            or part.split(".", 1)[0].upper() in reserved_names
+        ):
+            raise ValueError("La ruta relativa contiene un nombre no válido.")
+    parts[-1] = _safe_filename(parts[-1])
+    return PurePosixPath(*parts)
+
+
+def _validate_settings(raw):
+    if not isinstance(raw, dict):
+        raise ValueError("La configuración debe ser un objeto JSON.")
+    settings = dict(DEFAULT_SETTINGS)
+    settings.update(raw)
+    if not isinstance(settings["model"], str) or settings["model"] not in {"tiny", "base", "small", "medium", "large"}:
+        raise ValueError("Modelo no válido.")
+    if not isinstance(settings["format"], str) or settings["format"] not in {item.name for item in OutputFormat}:
+        raise ValueError("Formato de salida no válido.")
+    if not isinstance(settings["style"], str) or settings["style"] not in {item.name for item in TranscriptStyle}:
+        raise ValueError("Estilo de transcripción no válido.")
+    if not isinstance(settings["language"], str) or len(settings["language"]) > 20:
+        raise ValueError("Idioma no válido.")
+    temperature = settings["temperature"]
+    if isinstance(temperature, bool) or not isinstance(temperature, (int, float)) or not math.isfinite(temperature) or not 0 <= temperature <= 1:
+        raise ValueError("La temperatura debe estar entre 0 y 1.")
+    beam = settings["beam_size"]
+    if isinstance(beam, bool) or not isinstance(beam, int) or not 1 <= beam <= 10:
+        raise ValueError("Beam size debe estar entre 1 y 10.")
+    for key in ("fast_mode", "segment_videos"):
+        if not isinstance(settings[key], bool):
+            raise ValueError(f"{key} debe ser booleano.")
+    return settings
+
+
+class TranscriptionService:
+    """Owns the in-memory queue, worker and app-private upload/output folders."""
+    def __init__(self, data_dir, device="cpu", default_model="small", worker_factory=None, media_validator=None):
+        self.data_dir = Path(data_dir).resolve()
+        self.upload_dir = self.data_dir / "web_uploads"
+        self.output_dir = self.data_dir / "Transcripciones"
+        self.upload_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.output_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.config_path = self.data_dir / "user_config.json"
+        defaults = dict(DEFAULT_SETTINGS, model=default_model)
+        self.settings = defaults
+        try:
+            if self.config_path.exists():
+                self.settings = _validate_settings(dict(defaults, **json.loads(self.config_path.read_text(encoding="utf-8"))))
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            logger.warning("No se pudo leer la configuración web; se usarán los valores predeterminados.")
+        self.device = device
+        self.worker_factory = worker_factory
+        self.media_validator = media_validator or validate_audio_file
+        self._lock = threading.RLock()
+        self._jobs = {}
+        self._pending = deque()
+        self._active_id = None
+        self._worker = None
+        self._dispatcher = None
+        self._events = EventBus()
+        self._stopping = False
+
+    def add_stream(self, filename, stream, length, relative_path=None):
+        safe_path = _safe_relative_filename(relative_path if relative_path is not None else filename)
+        if length <= 0:
+            raise ValueError("El archivo está vacío.")
+        if length > shutil.disk_usage(self.upload_dir).free:
+            raise OSError("No hay espacio disponible suficiente para guardar el archivo.")
+        job_id = str(uuid.uuid4())
+        staging = self.upload_dir / job_id
+        staging.mkdir(mode=0o700)
+        target = staging.joinpath(*safe_path.parts)
+        remaining = length
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            with target.open("xb") as output:
+                while remaining:
+                    chunk = stream.read(min(CHUNK_SIZE, remaining))
+                    if not chunk:
+                        raise ValueError("La carga terminó antes de completarse.")
+                    output.write(chunk)
+                    remaining -= len(chunk)
+                output.flush()
+                os.fsync(output.fileno())
+            validation = self.media_validator(target)
+            if not validation["valid"]:
+                raise ValueError(
+                    f"El archivo no contiene audio/vídeo válido: {validation['error'] or 'formato no reconocido'}"
+                )
+            with self._lock:
+                self._jobs[job_id] = {
+                    "id": job_id, "name": safe_path.as_posix(), "path": target,
+                    "staging": staging, "status": "queued", "progress": 0.0,
+                    "message": "En cola", "eta": None, "output": None,
+                    "error": None, "logs": [], "worker": None,
+                    "cancel_requested": False,
+                }
+                self._pending.append(job_id)
+            return job_id
+        except Exception:
+            self._remove_staging(staging)
+            raise
+
+    def add_local_path(self, file_path):
+        source = Path(file_path).expanduser().resolve(strict=True)
+        if not source.is_file():
+            raise ValueError("La ruta no es un archivo.")
+        with source.open("rb") as stream:
+            return self.add_stream(source.name, stream, source.stat().st_size)
+
+    def set_settings(self, raw):
+        settings = _validate_settings(raw)
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        temp_name = None
+        try:
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=self.data_dir, delete=False) as out:
+                temp_name = out.name
+                json.dump(settings, out, ensure_ascii=False, indent=2)
+                out.flush()
+                os.fsync(out.fileno())
+            os.replace(temp_name, self.config_path)
+        except OSError:
+            if temp_name:
+                Path(temp_name).unlink(missing_ok=True)
+            raise
+        with self._lock:
+            self.settings = settings
+        return settings
+
+    def start_queue(self):
+        with self._lock:
+            if not any(self._jobs[jid]["status"] == "queued" for jid in self._pending):
+                raise ValueError("La cola está vacía.")
+            if not self._dispatcher or not self._dispatcher.is_alive():
+                self._stopping = False
+                self._dispatcher = threading.Thread(target=self._dispatch, name="transcription-queue", daemon=True)
+                self._dispatcher.start()
+
+    def _dispatch(self):
+        while True:
+            with self._lock:
+                while self._pending and self._jobs[self._pending[0]]["status"] != "queued":
+                    self._pending.popleft()
+                if self._stopping or not self._pending:
+                    return
+                job_id = self._pending.popleft()
+                record = self._jobs[job_id]
+                record["status"] = "running"
+                record["message"] = "Iniciando"
+                self._active_id = job_id
+            try:
+                self._run_record(record)
+            except Exception as exc:
+                logger.exception("Error al procesar trabajo web %s", job_id)
+                with self._lock:
+                    record["status"] = "error"
+                    record["error"] = str(exc)
+                    record["message"] = "Error"
+            finally:
+                with self._lock:
+                    self._active_id = None
+                    self._worker = None
+                    record["worker"] = None
+                self._remove_staging(record["staging"])
+
+    def _make_worker(self, job):
+        if self.worker_factory:
+            return self.worker_factory(job, self._events)
+        from transcribe.worker import TranscriptionWorker
+        return TranscriptionWorker(job, self._events)
+
+    def _run_record(self, record):
+        with self._lock:
+            settings = dict(self.settings)
+        language = settings["language"] if settings["language"] != "auto" else None
+        segments = [None]
+        if settings["segment_videos"]:
+            from transcribe.worker import generate_segments_by_duration
+            segments = generate_segments_by_duration(record["path"], segment_duration_seconds=60)
+        elif settings["fast_mode"]:
+            try:
+                from transcribe.audio_splitter import split_audio
+                segments = split_audio(record["path"])
+            except (ImportError, OSError, ValueError):
+                segments = [None]
+        job = TranscriptionJob(str(record["path"]), settings["model"], self.device, segments)
+        job.settings = TranscriptionSettings(
+            output_format=OutputFormat[settings["format"]],
+            style=TranscriptStyle[settings["style"]], language=language,
+            temperature=settings["temperature"], beam_size=settings["beam_size"],
+        )
+        worker = self._make_worker(job)
+        with self._lock:
+            record["job"] = job
+            record["worker"] = worker
+            self._worker = worker
+        worker.start()
+        while worker.is_alive():
+            worker.join(0.2)
+            self._consume_events(record)
+        self._consume_events(record)
+        with self._lock:
+            if record["status"] not in {"done", "error", "cancelled"}:
+                if record["cancel_requested"]:
+                    record["status"], record["message"] = "cancelled", "Cancelado"
+                elif job.status == JobStatus.DONE:
+                    self._save_output(record, job.get_output_path())
+                    record["status"], record["progress"], record["message"] = "done", 1.0, "Completado"
+                else:
+                    record["status"] = "error"
+                    record["error"] = job.error or "El worker terminó sin completar la transcripción."
+                    record["message"] = "Error"
+
+    def _consume_events(self, record):
+        while True:
+            event = self._events.poll()
+            if event is None:
+                return
+            if event.type == EventType.LOG:
+                record["logs"].append(str(event.payload))
+                record["logs"] = record["logs"][-100:]
+            elif event.type == EventType.PROGRESS:
+                try:
+                    record["progress"] = max(0.0, min(1.0, float(event.payload)))
+                except (TypeError, ValueError):
+                    pass
+            elif event.type == EventType.JOB_UPDATE:
+                payload = event.payload or {}
+                record["progress"] = max(0.0, min(1.0, float(payload.get("progress", record["progress"]))))
+                record["message"] = str(payload.get("status", record["message"]))
+                record["eta"] = payload.get("eta")
+            elif event.type == EventType.ERROR:
+                if record["cancel_requested"]:
+                    record["status"], record["message"] = "cancelled", "Cancelado"
+                else:
+                    record["status"], record["message"] = "error", "Error"
+                    record["error"] = str(event.payload)
+            elif event.type == EventType.DONE:
+                self._save_output(record, event.payload.get_output_path())
+                record["status"], record["progress"], record["message"] = "done", 1.0, "Completado"
+
+    def _save_output(self, record, source):
+        source = Path(source)
+        if not source.is_file():
+            raise FileNotFoundError(f"No se encontró la transcripción generada: {source}")
+        try:
+            relative = source.resolve().relative_to(Path(record["staging"]).resolve())
+        except ValueError as exc:
+            raise ValueError("La transcripción generada está fuera de su carpeta temporal.") from exc
+        destination = self.output_dir.joinpath(*relative.parts)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        number = 2
+        while destination.exists():
+            destination = destination.with_name(f"{source.stem} ({number}){source.suffix}")
+            number += 1
+        temporary = self.output_dir / f".{uuid.uuid4().hex}.tmp"
+        try:
+            with source.open("rb") as inp, temporary.open("xb") as out:
+                shutil.copyfileobj(inp, out, CHUNK_SIZE)
+                out.flush()
+                os.fsync(out.fileno())
+            os.replace(temporary, destination)
+        finally:
+            temporary.unlink(missing_ok=True)
+        record["output"] = destination
+
+    def pause(self, job_id):
+        with self._lock:
+            record = self._require_job(job_id)
+            if record["status"] != "running" or not record.get("worker"):
+                raise ValueError("El trabajo no está en ejecución.")
+            worker = record["worker"]
+            job = record.get("job")
+            worker.pause_with_checkpoint(
+                current_segment_idx=job.start_segment_idx if job else 0,
+                progress_pct=(job.progress * 100) if job else 0,
+            )
+            record["status"], record["message"] = "paused", "Pausado"
+
+    def resume(self, job_id):
+        with self._lock:
+            record = self._require_job(job_id)
+            if record["status"] != "paused" or not record.get("worker"):
+                raise ValueError("El trabajo no está pausado.")
+            record["worker"].resume()
+            record["status"], record["message"] = "running", "Reanudando"
+
+    def cancel(self, job_id):
+        with self._lock:
+            record = self._require_job(job_id)
+            if record["status"] == "queued":
+                record["status"], record["message"] = "cancelled", "Cancelado"
+                staging = record["staging"]
+            elif record["status"] in {"running", "paused"}:
+                record["cancel_requested"] = True
+                record["status"], record["message"] = "cancelling", "Cancelando"
+                record["worker"].cancel()
+                return
+            else:
+                raise ValueError("El trabajo ya ha terminado.")
+        self._remove_staging(staging)
+
+    def _require_job(self, job_id):
+        try:
+            return self._jobs[job_id]
+        except KeyError as exc:
+            raise KeyError("Trabajo no encontrado.") from exc
+
+    def state(self):
+        with self._lock:
+            jobs = []
+            for record in self._jobs.values():
+                jobs.append({
+                    "id": record["id"], "name": record["name"],
+                    "status": record["status"], "progress": record["progress"],
+                    "message": record["message"], "eta": record["eta"],
+                    "output_name": record["output"].name if record["output"] else None,
+                    "error": record["error"], "logs": list(record["logs"]),
+                })
+            return {"jobs": jobs, "settings": dict(self.settings), "active_id": self._active_id}
+
+    def output_path(self, job_id):
+        with self._lock:
+            record = self._require_job(job_id)
+            output = record.get("output")
+            if not output or record["status"] != "done":
+                raise ValueError("La transcripción todavía no está disponible.")
+            return output
+
+    def _remove_staging(self, staging):
+        staging = Path(staging)
+        if staging.parent == self.upload_dir and staging.name and staging.exists():
+            shutil.rmtree(staging)
+
+    def close(self):
+        with self._lock:
+            self._stopping = True
+            for record in self._jobs.values():
+                if record["status"] == "queued":
+                    record["status"], record["message"] = "cancelled", "Cancelado al cerrar"
+            if self._worker:
+                if self._active_id and self._jobs[self._active_id]["status"] in {"running", "paused"}:
+                    record = self._jobs[self._active_id]
+                    record["cancel_requested"] = True
+                    record["status"], record["message"] = "cancelling", "Cancelando al cerrar"
+                self._worker.cancel()
+            dispatcher = self._dispatcher
+        if dispatcher and dispatcher.is_alive() and dispatcher is not threading.current_thread():
+            dispatcher.join()
+        with self._lock:
+            staging_paths = [record["staging"] for record in self._jobs.values()]
+        for staging in staging_paths:
+            self._remove_staging(staging)
+
+
+def create_local_server(service, host=HOST, port=0, token=None, web_root=None, lease_registry=None):
+    if host != HOST:
+        raise ValueError("El servicio solo puede enlazarse a 127.0.0.1.")
+    token = token or uuid.uuid4().hex
+    web_root = Path(web_root or default_web_root()).resolve()
+    if not web_root.is_dir() or not (web_root / "index.html").is_file():
+        raise FileNotFoundError(f"No se encontró el frontend compilado en {web_root}.")
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "TranscriptorIA/1.0"
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, fmt, *args):
+            logger.debug("Web: " + fmt, *args)
+
+        def _host_ok(self):
+            return self.headers.get("Host", "").lower() == f"{host}:{self.server.server_port}".lower()
+
+        def _authorized(self, mutation=False):
+            if not self._host_ok():
+                self._json(403, {"error": "Host no permitido."})
+                return False
+            if mutation:
+                expected_origin = f"http://{host}:{self.server.server_port}"
+                if self.headers.get("Origin") != expected_origin or self.headers.get("X-Transcriptor-Token") != token:
+                    self._json(403, {"error": "Solicitud no autorizada."})
+                    return False
+            return True
+
+        def _json(self, status, value):
+            body = json.dumps(value, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.close_connection = True
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _body_json(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            if length <= 0 or length > 65536:
+                raise ValueError("Cuerpo JSON ausente o demasiado grande.")
+            value = json.loads(self.rfile.read(length).decode("utf-8"))
+            if not isinstance(value, dict):
+                raise ValueError("Se esperaba un objeto JSON.")
+            return value
+
+        def do_GET(self):
+            if not self._host_ok():
+                self._json(403, {"error": "Host no permitido."})
+                return
+            path = urlparse(self.path).path
+            if path == "/health":
+                self._json(200, {"ready": True})
+            elif path == "/api/state":
+                if not self._authorized():
+                    return
+                self._json(200, service.state())
+            elif path.startswith("/api/jobs/") and path.endswith("/output"):
+                if not self._authorized():
+                    return
+                job_id = path[len("/api/jobs/"):-len("/output")].strip("/")
+                try:
+                    self._send_output(job_id)
+                except KeyError as exc:
+                    self._json(404, {"error": str(exc)})
+                except (ValueError, OSError) as exc:
+                    self._json(404, {"error": str(exc)})
+            else:
+                self._send_static(path)
+
+        def _send_static(self, path):
+            relative = "index.html" if path == "/" else unquote(path.lstrip("/"))
+            try:
+                target = (web_root / relative).resolve()
+                target.relative_to(web_root)
+            except (OSError, ValueError):
+                self._json(404, {"error": "Recurso no encontrado."})
+                return
+            if not target.is_file():
+                self._json(404, {"error": "Recurso no encontrado."})
+                return
+            body = target.read_bytes()
+            if target == web_root / "index.html":
+                body = body.decode("utf-8").replace("__TRANSCRIPTOR_TOKEN__", token).encode("utf-8")
+            content_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+            if content_type.startswith("text/") or content_type in {"application/javascript", "application/json"}:
+                content_type += "; charset=utf-8"
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Connection", "close")
+            self.close_connection = True
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _send_output(self, job_id):
+            path = service.output_path(job_id)
+            size = path.stat().st_size
+            filename = path.name
+            fallback = filename.encode("ascii", "ignore").decode("ascii").replace('"', "")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(filename)}")
+            self.send_header("Content-Length", str(size))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Connection", "close")
+            self.close_connection = True
+            self.end_headers()
+            with path.open("rb") as source:
+                shutil.copyfileobj(source, self.wfile, CHUNK_SIZE)
+
+        def do_POST(self):
+            if not self._authorized(mutation=True):
+                return
+            path = urlparse(self.path).path
+            try:
+                if path == "/api/files":
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if length <= 0:
+                        raise ValueError("El archivo está vacío.")
+                    filename = self.headers.get("X-Filename", "")
+                    relative_path = self.headers.get("X-Relative-Path")
+                    job_id = service.add_stream(filename, self.rfile, length, relative_path)
+                    self._json(201, {"id": job_id})
+                elif path == "/api/start":
+                    service.start_queue()
+                    self._json(202, {"started": True})
+                elif path == "/api/lifecycle/heartbeat":
+                    body = self._body_json()
+                    self.server.client_leases.heartbeat(body.get("client_id"))
+                    self._json(200, {"alive": True})
+                elif path == "/api/shutdown":
+                    self._json(202, {"shutting_down": True})
+                    threading.Thread(
+                        target=self.server.shutdown,
+                        name="transcriptor-server-shutdown",
+                        daemon=True,
+                    ).start()
+                    return
+                else:
+                    match = re.fullmatch(r"/api/jobs/([a-f0-9-]+)/(pause|resume|cancel)", path)
+                    if not match:
+                        self._json(404, {"error": "Ruta no encontrada."})
+                        return
+                    job_id, action = match.groups()
+                    getattr(service, action)(job_id)
+                    self._json(200, {"updated": True})
+            except KeyError as exc:
+                self._json(404, {"error": str(exc)})
+            except (ValueError, OSError, json.JSONDecodeError) as exc:
+                self._json(400, {"error": str(exc)})
+
+        def do_PUT(self):
+            if not self._authorized(mutation=True):
+                return
+            if urlparse(self.path).path != "/api/settings":
+                self._json(404, {"error": "Ruta no encontrada."})
+                return
+            try:
+                self._json(200, {"settings": service.set_settings(self._body_json())})
+            except (ValueError, OSError, json.JSONDecodeError) as exc:
+                self._json(400, {"error": str(exc)})
+
+    server = ThreadingHTTPServer((host, port), Handler)
+    server.daemon_threads = False
+    server.block_on_close = True
+    server.transcriptor_token = token
+    server.client_leases = lease_registry or ClientLeaseRegistry()
+    return server
+
+
+def _monitor_client_leases(server, server_thread, interval):
+    while server_thread.is_alive():
+        time.sleep(interval)
+        if not server_thread.is_alive():
+            return
+        if server.client_leases.should_shutdown():
+            logger.info("No quedan pestañas activas; cerrando el servicio local.")
+            server.shutdown()
+            return
+
+
+def start_local_server(
+    service,
+    host=HOST,
+    port=0,
+    open_browser=True,
+    readiness_timeout=10,
+    web_root=None,
+    lease_registry=None,
+    monitor_interval=CLIENT_MONITOR_INTERVAL_SECONDS,
+):
+    import urllib.request
+    import webbrowser
+
+    server = create_local_server(
+        service,
+        host,
+        port,
+        web_root=web_root,
+        lease_registry=lease_registry,
+    )
+    url = f"http://{host}:{server.server_port}/"
+    thread = threading.Thread(target=server.serve_forever, name="transcriptor-web-server", daemon=True)
+    thread.start()
+    deadline = time.monotonic() + readiness_timeout
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(f"http://{host}:{server.server_port}/health", timeout=0.5) as response:
+                if response.status == 200:
+                    break
+        except OSError:
+            time.sleep(0.05)
+    else:
+        server.shutdown()
+        server.server_close()
+        raise RuntimeError("El servidor local no estuvo listo a tiempo.")
+    monitor_thread = threading.Thread(
+        target=_monitor_client_leases,
+        args=(server, thread, monitor_interval),
+        name="transcriptor-client-lifecycle",
+        daemon=True,
+    )
+    monitor_thread.start()
+    if open_browser:
+        webbrowser.open(url, new=0)
+    return server, url, thread

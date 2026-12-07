@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Transcriptor IA
+Comment=Transcribe audio and video locally
+Exec=transcriptor-ia
+Terminal=false
+Categories=AudioVideo;Audio;Video;

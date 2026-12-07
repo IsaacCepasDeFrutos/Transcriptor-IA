@@ -12,12 +12,15 @@
 
 ```
 Transcriptor-IA/
-├── main.py                    # Punto de entrada de la aplicación
+├── main.py                    # Arranca el servicio local y abre el navegador
 ├── app_config.py              # Configuración central y paths
-├── user_config.json           # Configuración del usuario (idioma, modelo, etc.)
-│
-├── ui/                        # Interfaz gráfica (Tkinter)
-│   ├── main_tk.py            # Ventana principal y UI
+├── frontend/                  # Aplicación Angular/TypeScript
+│   ├── src/                   # Componentes y cliente de API local
+│   └── package-lock.json      # Dependencias de build fijadas
+├── packaging/                 # Build nativo, dependencias y paquetes Linux
+├── ui/                        # Servicio web local y recursos compilados
+│   ├── web.py                # API loopback, cola y workers
+│   ├── web_dist/browser/     # Build Angular (generado, no versionado)
 │   └── event_bus.py          # Sistema de eventos para comunicación
 │
 ├── transcribe/               # Motor de transcripción
@@ -41,7 +44,11 @@ Transcriptor-IA/
 ### Flujo de Datos
 
 ```
-Usuario (UI)
+Usuario (navegador local)
+    ↓
+API local (127.0.0.1)
+    ↓
+Servicio de cola (ui/web.py)
     ↓
 Event Bus (ui/event_bus.py)
     ↓
@@ -73,9 +80,42 @@ FFmpeg (conversión de audio/video)
 ```powershell
 .\venv\Scripts\Activate.ps1
 python main.py
-```#
+```
 
-### Opción 2: Compilar a Ejecutable
+Antes de ejecutar desde el código fuente, instala Node.js compatible (20.19+, 22.12+ o 24+) y compila el frontend:
+
+```powershell
+cd frontend
+npm ci
+npm run build
+cd ..
+```
+
+Los instaladores compilan la interfaz si hace falta; las aplicaciones empaquetadas no requieren Node.js. El lanzador espera a que el servicio esté listo y abre Angular en el navegador predeterminado. Usa **Cerrar aplicación** para detener el servicio y cancelar de forma segura cualquier trabajo activo. El servidor escucha únicamente en `127.0.0.1`; los archivos se procesan en este equipo, se transfieren por bloques y las cargas temporales se eliminan al finalizar. Las transcripciones quedan en la carpeta de datos de Transcriptor IA.
+
+### Opción 2: Crear la aplicación nativa
+
+El workflow **Native application builds** compila en runners nativos para Windows x64, macOS Intel, macOS Apple Silicon y Linux x86_64. Solo se ejecuta manualmente: en GitHub, abre **Actions → Native application builds → Run workflow**, selecciona la rama y pulsa **Run workflow**. Cada ejecución compila las cuatro plataformas y ejecuta las pruebas de Python; los artefactos se pueden descargar desde la ejecución. Los commits, las pull requests y los merges no lo ejecutan automáticamente.
+
+Para reproducirlo localmente, instala Node.js 22 y Python 3.11, compila Angular y ejecuta:
+
+```bash
+cd frontend
+npm ci
+npm run build
+cd ..
+python -m pip install --extra-index-url https://download.pytorch.org/whl/cpu -r packaging/requirements-build.txt
+bash packaging/build_ffmpeg.sh
+python packaging/build_native.py
+```
+
+En Unix, `build_ffmpeg.sh` requiere un compilador C, `make`, `curl`, `tar`, `xz` y `sha256sum`; la build nativa de Windows usa MSYS2/MINGW64. En Linux, instala `dpkg-deb` y `rpmbuild` y ejecuta `python packaging/build_linux_packages.py` para crear `.deb`, `.rpm` y el directorio con `PKGBUILD` para Arch. Las aplicaciones empaquetadas incluyen Python, dependencias, FFmpeg y Angular; no requieren Node.js, Python ni FFmpeg instalados. El modelo Whisper no se incluye: se descarga al realizar la primera transcripción y queda guardado localmente.
+
+Windows se distribuye como ZIP con `TranscriptorIA.exe`, macOS como `.app` en ZIP y Linux como paquetes Debian/RPM o con receta Arch. El paquete Linux se construye en Ubuntu 22.04 y requiere una distribución x86_64 con glibc 2.35 o posterior. No se incluyen certificados de firma ni notarización: Windows SmartScreen puede advertir y macOS Gatekeeper puede requerir autorización manual.
+
+La aplicación inicia el backend local y abre Angular en el navegador predeterminado. **Cerrar aplicación** detiene el servicio y cancela el trabajo activo de forma segura. Al cerrar la última pestaña con la X, el backend se detiene cuando expira el heartbeat, normalmente en unos 6 minutos. Una suspensión excepcionalmente larga del navegador puede retrasar o provocar esa detección.
+
+### Compilación heredada de Windows
 
 ```powershell
 # Instalar y compilar en un solo paso
@@ -97,11 +137,14 @@ python main.py
 
 - ✅ **Transcripción Local**: Sin enviar datos a la nube
 - ✅ **Múltiples Formatos**: MP3, WAV, MP4, MOV, FLAC, OGG, M4A, AAC, WMA
-- ✅ **Procesamiento por Lotes**: Arrastra carpetas completas
+- ✅ **Procesamiento por lotes**: Selecciona o arrastra varios archivos multimedia
+- ✅ **Carpetas completas**: «Añadir carpeta» busca medios también en subcarpetas y conserva esa estructura en `Transcripciones`
 - ✅ **Segmentación Inteligente**: Divide archivos largos automáticamente
 - ✅ **Formatos de Salida**: TXT, SRT, VTT, DOCX, ODT
-- ✅ **Interfaz Moderna**: GUI intuitiva con progreso en tiempo real
+- ✅ **Interfaz Angular local**: cola, progreso, pausa/reanudación, cancelación y descarga
 - ✅ **Auto-detección**: Selecciona automáticamente CPU o GPU
+
+La selección de carpetas usa la capacidad `webkitdirectory` disponible en navegadores de escritorio actuales. Si el navegador no ofrece esa capacidad, se pueden arrastrar archivos o seleccionarlos individualmente. Solo se encolan los formatos admitidos cuyo contenido se puede decodificar como audio/vídeo; los demás se omiten o muestran un error.
 
 ## 📦 ¿Qué Hace el Instalador?
 
@@ -135,8 +178,9 @@ python main.py
 
 ## **W** Requisitos del Sistema
 
-- **OS**: Windows 10/11
-- **Python**: 3.8 - 3.12
+- **OS**: Windows, macOS (Intel y Apple Silicon) y Linux
+- **Python**: solo para desarrollar, ejecutar desde código fuente o compilar
+- **Node.js/npm**: solo para compilar Angular
 - **PowerShell**: 5.1+
 - **RAM**: 4+ GB (8+ GB recomendado)
 - **Disco**: 2+ GB espacio libre
