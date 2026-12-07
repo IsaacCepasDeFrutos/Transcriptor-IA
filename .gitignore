@@ -25,6 +25,8 @@ share/python-wheels/
 MANIFEST
 .pytest_cache/
 .mypy_cache/
+.coverage
+htmlcov/
 .ipynb_checkpoints/
 
 # ================================
@@ -185,9 +187,14 @@ compile.log
 
 # Archivos de configuración de usuario
 user_config.json
+.env
+.env.*
+!.env.example
 
 # Archivos de test
 test_*.py
+!tests/
+!tests/*.py
 !test_suite/
 
 # Bases de datos locales
@@ -201,6 +208,7 @@ models/
 *.pth
 *.h5
 *.ckpt
+*.ckpt.json
 
 # Datos de entrenamiento/ejemplo
 data/
@@ -225,6 +233,10 @@ README_COMPILACION.md
 
 # Accesos directos de Windows (generados automáticamente)
 *.lnk
+
+# Lanzadores y entradas de escritorio generados
+TranscriptorIA.sh
+*.desktop
 
 # Scripts deprecados
 *_deprecated.*
