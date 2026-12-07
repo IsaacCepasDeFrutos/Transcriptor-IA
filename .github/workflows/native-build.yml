@@ -35,7 +35,7 @@ jobs:
         with:
           msystem: MINGW64
           update: true
-          install: make diffutils tar xz curl coreutils mingw-w64-x86_64-gcc
+          install: make diffutils tar xz curl coreutils mingw-w64-x86_64-binutils mingw-w64-x86_64-gcc
 
       - name: Build LGPL FFmpeg (Unix)
         if: runner.os != 'Windows'

@@ -15,7 +15,11 @@ SOURCE_ARCHIVE="$BUILD_DIR/ffmpeg-$VERSION.tar.xz"
 curl --fail --location --silent --show-error \
     "https://ffmpeg.org/releases/ffmpeg-$VERSION.tar.xz" \
     --output "$SOURCE_ARCHIVE"
-echo "$SHA256  $SOURCE_ARCHIVE" | sha256sum --check --status
+if [[ "$(uname -s)" == Darwin ]]; then
+    echo "$SHA256  $SOURCE_ARCHIVE" | shasum -a 256 -c -
+else
+    echo "$SHA256  $SOURCE_ARCHIVE" | sha256sum --check --status
+fi
 tar -xJf "$SOURCE_ARCHIVE" -C "$BUILD_DIR"
 
 CONFIGURE_ARGS=(
