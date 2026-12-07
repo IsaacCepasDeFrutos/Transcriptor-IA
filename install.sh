@@ -61,6 +61,31 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VENV_DIR="$SCRIPT_DIR/venv"
 LOG_FILE="$SCRIPT_DIR/install.log"
+
+# La instalacion de la aplicacion y su entorno virtual debe pertenecer al
+# usuario, no a root. sudo se usa mas abajo solo para dependencias del sistema.
+if [[ "${EUID:-$(id -u)}" -eq 0 && -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]]; then
+    if ! command -v sudo &>/dev/null; then
+        echo "[ERROR] No se puede volver al usuario $SUDO_USER: sudo no esta disponible."
+        exit 1
+    fi
+    exec sudo -u "$SUDO_USER" -H -- \
+        bash -lc 'exec "$@"' bash "$SCRIPT_DIR/install.sh" "$@"
+fi
+
+# Un intento previo con sudo puede haber dejado install.log propiedad de root.
+# En ese caso conserva el log en el directorio de estado del usuario.
+if ! (touch "$LOG_FILE") 2>/dev/null; then
+    STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/TranscriptorIA"
+    mkdir -p "$STATE_DIR"
+    LOG_FILE="$STATE_DIR/install.log"
+    if ! (touch "$LOG_FILE") 2>/dev/null; then
+        echo "[ERROR] No se puede escribir el log de instalacion en $LOG_FILE."
+        exit 1
+    fi
+    echo "[WARN] install.log no es escribible; se usara $LOG_FILE."
+fi
+
 if [[ "$OSTYPE" == "darwin"* ]]; then
     CONFIG_DIR="$HOME/Library/Application Support/TranscriptorIA"
 else
@@ -144,9 +169,9 @@ check_internet() {
 check_python() {
     section "VERIFICANDO PYTHON"
 
-    # Buscar python3.11, python3.12, python3.10, python3 en orden de preferencia
+    # Preferir versiones con wheels amplios para PyTorch y Whisper.
     PYTHON_CMD=""
-    for cmd in python3.11 python3.12 python3.10 python3.9 python3.8 python3; do
+    for cmd in python3.11 python3.12 python3.13 python3.14 python3.10 python3.9 python3.8 python3; do
         if command -v "$cmd" &>/dev/null; then
             ver="$("$cmd" -c "import sys; print('.'.join(map(str, sys.version_info[:3])))" 2>/dev/null || true)"
             if [[ -z "$ver" ]]; then
@@ -154,7 +179,7 @@ check_python() {
             fi
             major="$(echo "$ver" | cut -d. -f1)"
             minor="$(echo "$ver" | cut -d. -f2)"
-            if [[ "$major" -eq 3 && "$minor" -ge 8 && "$minor" -le 12 ]]; then
+            if [[ "$major" -eq 3 && "$minor" -ge 8 && "$minor" -le 14 ]]; then
                 PYTHON_CMD="$cmd"
                 log SUCCESS "Python compatible encontrado: $cmd ($ver)"
                 break
@@ -163,7 +188,7 @@ check_python() {
     done
 
     if [[ -z "$PYTHON_CMD" ]]; then
-        log ERROR "No se encontro Python 3.8-3.12. Instala Python 3.11:"
+        log ERROR "No se encontro Python 3.8-3.14. Instala una version compatible, por ejemplo Python 3.11:"
         if [[ "$OSTYPE" == "linux-gnu"* ]]; then
             log INFO "  sudo apt install python3.11 python3.11-venv python3.11-dev"
         elif [[ "$OSTYPE" == "darwin"* ]]; then
@@ -171,6 +196,45 @@ check_python() {
         fi
         exit 1
     fi
+}
+
+install_tkinter_support() {
+    if "$PYTHON_CMD" -c "import tkinter" 2>/dev/null; then
+        log SUCCESS "Tkinter disponible para $PYTHON_CMD"
+        return 0
+    fi
+
+    if [[ "$OSTYPE" == "linux-gnu"* ]] && command -v apt-get &>/dev/null; then
+        local python_version tk_package
+        python_version="$("$PYTHON_CMD" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
+        tk_package="python${python_version}-tk"
+        log INFO "Instalando soporte Tkinter para Python ${python_version}..."
+        if ! run_with_privileges apt-get update -qq; then
+            log ERROR "No se pudieron actualizar los indices de paquetes para instalar Tkinter."
+            return 1
+        fi
+        if ! run_with_privileges apt-get install -y "$tk_package"; then
+            log WARN "No se encontro $tk_package; intentando python3-tk..."
+            run_with_privileges apt-get install -y python3-tk || {
+                log ERROR "No se pudo instalar Tkinter. Instala $tk_package manualmente."
+                return 1
+            }
+        fi
+    else
+        log ERROR "Tkinter no esta disponible para $PYTHON_CMD."
+        if [[ "$OSTYPE" == "darwin"* ]]; then
+            log INFO "Instala Python con soporte Tcl/Tk y vuelve a ejecutar el instalador."
+        else
+            log INFO "Instala el paquete Tk de la misma version de Python y vuelve a ejecutar."
+        fi
+        return 1
+    fi
+
+    if ! "$PYTHON_CMD" -c "import tkinter" 2>/dev/null; then
+        log ERROR "Tkinter sigue sin estar disponible despues de instalar sus dependencias."
+        return 1
+    fi
+    log SUCCESS "Tkinter instalado para Python ${python_version}"
 }
 
 # ─────────────────────────────────────────
@@ -455,31 +519,47 @@ install_core_dependencies() {
         "tqdm:tqdm"
         "python-dotenv:dotenv"
         "ffmpeg-python:ffmpeg"
-        "pydub:pydub"
         "python-docx:docx"
         "odfpy:odf"
         "srt:srt"
-        "tkinterdnd2:tkinterdnd2"
     )
+    local optional_deps=("tkinterdnd2:tkinterdnd2")
+
+    if python -c 'import sys; raise SystemExit(sys.version_info < (3, 13))'; then
+        deps+=("audioop-lts:audioop")
+    fi
+    deps+=("pydub:pydub")
 
     local failed_critical=()
 
     for entry in "${deps[@]}"; do
         local pkg="${entry%%:*}"
         local imp="${entry##*:}"
+        local import_error
 
         log INFO "Instalando $pkg..."
         if python -m pip install --upgrade "$pkg" --quiet; then
-            # Verificar importacion (pydub produce warnings sobre ffmpeg -> ignorarlos)
-            if python -W ignore -c "import $imp" 2>/dev/null; then
+            if import_error="$(python -W ignore -c "import $imp" 2>&1)"; then
                 log SUCCESS "$pkg OK"
             else
-                log WARN "$pkg instalado pero no se pudo importar $imp"
+                log WARN "$pkg instalado pero no se pudo importar $imp: $import_error"
                 failed_critical+=("$pkg")
             fi
         else
             log ERROR "Fallo al instalar $pkg"
             failed_critical+=("$pkg")
+        fi
+    done
+
+    for entry in "${optional_deps[@]}"; do
+        local pkg="${entry%%:*}"
+        local imp="${entry##*:}"
+        log INFO "Instalando dependencia opcional $pkg..."
+        if python -m pip install --upgrade "$pkg" --quiet &&
+            python -W ignore -c "import $imp" 2>/dev/null; then
+            log SUCCESS "$pkg OK"
+        else
+            log WARN "$pkg no disponible; la aplicacion continuara sin esta funcion opcional"
         fi
     done
 
@@ -1091,10 +1171,13 @@ main() {
     # 1. Python
     check_python
 
-    # 2. Entorno virtual (activa dentro)
+    # 2. Tkinter es parte de Python, pero en Linux suele distribuirse aparte.
+    install_tkinter_support
+
+    # 3. Entorno virtual (activa dentro)
     setup_venv
 
-    # 3. Pip actualizado
+    # 4. Pip actualizado
     update_pip
 
     # 4. Detectar hardware
