@@ -1,9 +1,22 @@
 import json
 from pathlib import Path
+import runpy
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from main import collect_startup_paths
+
+
+class EntrypointTests(unittest.TestCase):
+    def test_multiprocessing_helper_exits_before_app_startup(self):
+        with patch("multiprocessing.freeze_support", side_effect=SystemExit(0)) as freeze_support:
+            with patch.object(Path, "mkdir", side_effect=AssertionError("Application started")):
+                with self.assertRaises(SystemExit) as exit_context:
+                    runpy.run_module("main", run_name="__main__")
+
+        self.assertEqual(exit_context.exception.code, 0)
+        freeze_support.assert_called_once_with()
 
 
 class StartupPathTests(unittest.TestCase):
