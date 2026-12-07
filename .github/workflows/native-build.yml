@@ -2,9 +2,6 @@ name: Native application builds
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main, feat/angular-web-ui]
-  pull_request:
 
 permissions:
   contents: read

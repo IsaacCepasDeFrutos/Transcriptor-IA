@@ -95,7 +95,9 @@ Los instaladores compilan la interfaz si hace falta; las aplicaciones empaquetad
 
 ### Opción 2: Crear la aplicación nativa
 
-El workflow **Native application builds** compila en runners nativos para Windows x64, macOS Intel, macOS Apple Silicon y Linux x86_64. Para reproducirlo localmente, instala Node.js 22 y Python 3.11, compila Angular y ejecuta:
+El workflow **Native application builds** compila en runners nativos para Windows x64, macOS Intel, macOS Apple Silicon y Linux x86_64. Solo se ejecuta manualmente: en GitHub, abre **Actions → Native application builds → Run workflow**, selecciona la rama y pulsa **Run workflow**. Cada ejecución compila las cuatro plataformas y ejecuta las pruebas de Python; los artefactos se pueden descargar desde la ejecución. Los commits, las pull requests y los merges no lo ejecutan automáticamente.
+
+Para reproducirlo localmente, instala Node.js 22 y Python 3.11, compila Angular y ejecuta:
 
 ```bash
 cd frontend
