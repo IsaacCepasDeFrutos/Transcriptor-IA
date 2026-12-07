@@ -10,9 +10,18 @@ from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 from unittest.mock import patch
+import sys
 
 from ui.event_bus import EventType
-from ui.web import CHUNK_SIZE, TranscriptionService, _safe_filename, create_local_server, start_local_server
+from ui.web import (
+    CHUNK_SIZE,
+    ClientLeaseRegistry,
+    TranscriptionService,
+    _safe_filename,
+    create_local_server,
+    default_web_root,
+    start_local_server,
+)
 
 
 class GeneratedStream:
@@ -65,6 +74,91 @@ class ControlledWorker(FakeWorker):
 
     def cancel(self):
         self.cancelled.set()
+
+
+class ClientLeaseTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 0.0
+        self.registry = ClientLeaseRegistry(
+            lease_seconds=10,
+            shutdown_grace_seconds=5,
+            startup_grace_seconds=20,
+            clock=lambda: self.now,
+        )
+
+    def test_startup_grace_prevents_shutdown_before_first_page_load(self):
+        self.assertFalse(self.registry.should_shutdown())
+        self.now = 19
+        self.assertFalse(self.registry.should_shutdown())
+        self.now = 20
+        self.assertTrue(self.registry.should_shutdown())
+
+    def test_multiple_tabs_and_reload_keep_the_service_alive(self):
+        self.registry.heartbeat("a" * 32)
+        self.registry.heartbeat("b" * 32)
+        self.now = 9
+        self.registry.heartbeat("a" * 32)
+        self.now = 11
+        self.assertFalse(self.registry.should_shutdown())
+        self.now = 18
+        self.assertFalse(self.registry.should_shutdown())
+        self.now = 27
+        self.assertFalse(self.registry.should_shutdown())
+        self.now = 32
+        self.assertTrue(self.registry.should_shutdown())
+
+    def test_heartbeat_during_expiry_grace_cancels_shutdown(self):
+        self.registry.heartbeat("a" * 32)
+        self.now = 10
+        self.assertFalse(self.registry.should_shutdown())
+        self.now = 14
+        self.registry.heartbeat("a" * 32)
+        self.now = 23
+        self.assertFalse(self.registry.should_shutdown())
+        self.now = 24
+        self.assertFalse(self.registry.should_shutdown())
+        self.now = 28
+        self.assertFalse(self.registry.should_shutdown())
+        self.now = 29
+        self.assertTrue(self.registry.should_shutdown())
+
+    def test_rejects_malformed_client_identifiers(self):
+        for client_id in ("", "short", "x" * 129, "invalid id"):
+            with self.subTest(client_id=client_id), self.assertRaises(ValueError):
+                self.registry.heartbeat(client_id)
+
+
+class PackagedPathTests(unittest.TestCase):
+    def test_frozen_web_root_finds_macos_resources_directory(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+                bundle = Path(temp_dir) / "TranscriptorIA.app" / "Contents"
+                frameworks = bundle / "Frameworks"
+                executable = bundle / "MacOS" / "TranscriptorIA"
+                web_root = bundle / "Resources" / "web"
+                frameworks.mkdir(parents=True)
+                executable.parent.mkdir()
+                web_root.mkdir(parents=True)
+                (web_root / "index.html").write_text("packaged", encoding="utf-8")
+
+                with (
+                    patch.object(sys, "frozen", True, create=True),
+                    patch.object(sys, "_MEIPASS", str(frameworks), create=True),
+                    patch.object(sys, "executable", str(executable)),
+                ):
+                    self.assertEqual(default_web_root(), web_root)
+
+    def test_frozen_web_root_prefers_pyinstaller_internal_data(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+                internal = Path(temp_dir) / "_internal"
+                web_root = internal / "web"
+                web_root.mkdir(parents=True)
+                (web_root / "index.html").write_text("packaged", encoding="utf-8")
+
+                with (
+                    patch.object(sys, "frozen", True, create=True),
+                    patch.object(sys, "_MEIPASS", str(internal), create=True),
+                ):
+                    self.assertEqual(default_web_root(), web_root)
 
 
 class LocalWebTests(unittest.TestCase):
@@ -129,6 +223,65 @@ class LocalWebTests(unittest.TestCase):
             self.assertIn(response.headers.get_content_type(), {"text/javascript", "application/javascript"})
         with urlopen(self.origin + "/health", timeout=2) as response:
             self.assertEqual(json.load(response), {"ready": True})
+
+    def test_authenticated_browser_heartbeat_registers_tab(self):
+        response = self.request(
+            "/api/lifecycle/heartbeat",
+            "POST",
+            body := json.dumps({"client_id": "a" * 32}).encode(),
+            self.auth({"Content-Length": str(len(body))}),
+        )
+        self.assertEqual(json.load(response), {"alive": True})
+        self.assertFalse(self.server.client_leases.should_shutdown())
+
+        invalid_body = b'{"client_id":"bad"}'
+        with self.assertRaises(HTTPError) as error:
+            self.request(
+                "/api/lifecycle/heartbeat",
+                "POST",
+                invalid_body,
+                self.auth({"Content-Length": str(len(invalid_body))}),
+            )
+        self.assertEqual(error.exception.code, 400)
+        error.exception.close()
+
+    def test_server_closes_after_last_client_lease_expires_with_grace(self):
+        registry = ClientLeaseRegistry(
+            lease_seconds=0.3,
+            shutdown_grace_seconds=0.1,
+            startup_grace_seconds=1,
+        )
+        server, url, thread = start_local_server(
+            self.service,
+            open_browser=False,
+            web_root=self.web_root,
+            lease_registry=registry,
+            monitor_interval=0.01,
+        )
+        client_origin = url.rstrip("/")
+        client_id = "c" * 32
+        body = json.dumps({"client_id": client_id}).encode()
+        request = Request(
+            client_origin + "/api/lifecycle/heartbeat",
+            data=body,
+            method="POST",
+            headers={
+                "Origin": client_origin,
+                "X-Transcriptor-Token": server.transcriptor_token,
+                "Content-Length": str(len(body)),
+            },
+        )
+        try:
+            with urlopen(request, timeout=2) as response:
+                self.assertEqual(json.load(response), {"alive": True})
+            time.sleep(0.05)
+            self.assertTrue(thread.is_alive())
+            thread.join(timeout=2)
+            self.assertFalse(thread.is_alive(), "server did not stop after all client leases expired")
+        finally:
+            if thread.is_alive():
+                server.shutdown()
+            server.server_close()
 
     def test_static_server_rejects_paths_outside_frontend_root(self):
         secret = Path(self.temp.name) / "secret.txt"

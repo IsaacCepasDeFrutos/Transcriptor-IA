@@ -6,6 +6,7 @@ from pathlib import Path
 import whisper
 from pydub import AudioSegment
 from transcribe.whisper_local import transcribe_file, transcribe_with_model
+from transcribe.media import load_audio_segment
 import time
 from transcribe.job import TranscriptionJob
 from transcribe.settings import OutputFormat, TranscriptStyle
@@ -31,7 +32,7 @@ from odf.text import P
 def validate_audio_file(file_path):
     """Valida que el archivo sea de audio/video válido y retorna información."""
     try:
-        audio = AudioSegment.from_file(str(file_path))
+        audio = load_audio_segment(file_path)
         duration = len(audio) / 1000.0
         channels = audio.channels
         frame_rate = audio.frame_rate
@@ -330,7 +331,7 @@ class TranscriptionWorker(threading.Thread):
                         start, end = segment
                         logger.info(f"[Worker] Extrayendo segmento {start}-{end}s de {self.job.file_path}")
                         
-                        audio = AudioSegment.from_file(str(self.job.file_path))
+                        audio = load_audio_segment(self.job.file_path)
                         logger.info(f"[Worker] Audio cargado: {len(audio)/1000}s")
                         
                         audio_segment = audio[start*1000:end*1000]

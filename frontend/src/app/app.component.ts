@@ -23,6 +23,8 @@ const DEFAULT_SETTINGS: TranscriptionSettings = {
 };
 
 const ACTIVE_STATUSES = new Set(['queued', 'running', 'paused', 'cancelling']);
+const CLIENT_HEARTBEAT_MS = 15_000;
+const CLIENT_ID_KEY = 'transcriptor-client-id';
 
 @Component({
   selector: 'app-root',
@@ -33,8 +35,10 @@ const ACTIVE_STATUSES = new Set(['queued', 'running', 'paused', 'cancelling']);
 export class AppComponent implements OnInit, OnDestroy {
   private readonly api = inject(TranscriptionApiService);
   private pollSubscription?: Subscription;
+  private heartbeatSubscription?: Subscription;
   private refreshing = false;
   private initialized = false;
+  private readonly clientId = this.getClientId();
   @ViewChild('filesInput') private filesInput?: ElementRef<HTMLInputElement>;
 
   state: AppState = { jobs: [], settings: DEFAULT_SETTINGS, active_id: null };
@@ -52,10 +56,13 @@ export class AppComponent implements OnInit, OnDestroy {
   ngOnInit(): void {
     void this.refresh();
     this.pollSubscription = interval(1000).subscribe(() => void this.refresh());
+    this.sendHeartbeat();
+    this.heartbeatSubscription = interval(CLIENT_HEARTBEAT_MS).subscribe(() => this.sendHeartbeat());
   }
 
   ngOnDestroy(): void {
     this.pollSubscription?.unsubscribe();
+    this.heartbeatSubscription?.unsubscribe();
   }
 
   onFileSelection(event: Event): void {
@@ -165,6 +172,7 @@ export class AppComponent implements OnInit, OnDestroy {
     try {
       await firstValueFrom(this.api.shutdown());
       this.pollSubscription?.unsubscribe();
+      this.heartbeatSubscription?.unsubscribe();
       this.showNotice('Cierre solicitado. Se conservarán las transcripciones completadas; puedes cerrar esta pestaña.');
     } catch (error: unknown) {
       this.shuttingDown = false;
@@ -204,6 +212,25 @@ export class AppComponent implements OnInit, OnDestroy {
     } finally {
       this.refreshing = false;
     }
+  }
+
+  private getClientId(): string {
+    const storedId = sessionStorage.getItem(CLIENT_ID_KEY);
+    if (storedId && /^[A-Za-z0-9_-]{16,128}$/.test(storedId)) {
+      return storedId;
+    }
+    const clientId = crypto.randomUUID().replace(/-/g, '');
+    sessionStorage.setItem(CLIENT_ID_KEY, clientId);
+    return clientId;
+  }
+
+  private sendHeartbeat(): void {
+    if (this.shuttingDown) {
+      return;
+    }
+    this.api.heartbeat(this.clientId).subscribe({
+      error: (error: unknown) => this.showNotice(this.errorMessage(error), true),
+    });
   }
 
   private showNotice(message: string, isError = false): void {

@@ -1,0 +1,2 @@
+-r packaging/requirements-runtime.txt
+pyinstaller==6.11.1

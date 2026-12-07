@@ -4,24 +4,21 @@
 
 ---
 
-## 🚀 Instalación (Solo 2 Pasos)
+## 🚀 Aplicación empaquetada
 
-### Paso 1: Instalar
-Haz **doble click** en:
-```
-📁 INSTALAR.bat
-```
-Espera 3-5 minutos mientras se instala todo automáticamente.
+Descarga el artefacto para tu sistema y arquitectura:
 
-Si instalas desde el código fuente, instala Node.js 20.19+ (o 22.12+/24+) y npm; el instalador los usa para compilar Angular. La aplicación ya instalada no necesita Node.js.
+- Windows x64: ZIP con `TranscriptorIA.exe` y todos sus recursos.
+- macOS Intel y Apple Silicon: ZIP con `TranscriptorIA.app`.
+- Debian/Ubuntu x86_64: paquete `.deb`.
+- Fedora/RHEL y otras distribuciones compatibles x86_64: paquete `.rpm`.
+- Arch Linux x86_64: `PKGBUILD` y archivo de aplicación requeridos por `makepkg`.
 
-### Paso 2: Usar
-Haz **doble click** en:
-```
-🔗 Transcriptor IA.lnk
-```
+Los paquetes Linux se construyen para x86_64 con glibc 2.35 o posterior.
 
-**¡Eso es todo!** La aplicación está lista para usar.
+Abre el ejecutable, la app o el paquete instalado para iniciar el backend local y la interfaz en el navegador predeterminado. La aplicación empaquetada no requiere Python, Node.js ni FFmpeg instalados.
+
+Los paquetes no están firmados ni notarizados. Windows SmartScreen puede mostrar una advertencia y macOS Gatekeeper puede solicitar autorización manual.
 
 ---
 
@@ -38,6 +35,7 @@ Convierte archivos de **audio** y **video** en **texto escrito** de forma autom�
 - ⚡ Rápido y preciso gracias a OpenAI Whisper
 - 🎯 Interfaz Angular local en el navegador, sin servicios alojados
 - 📋 Cola por lotes con progreso, pausa, reanudación, cancelación y descarga
+- 🔒 El botón de cierre detiene el backend; cerrar la última pestaña del navegador lo detiene al expirar el heartbeat (normalmente unos 6 minutos)
 
 ### 📂 Formatos Soportados
 
@@ -48,7 +46,7 @@ Convierte archivos de **audio** y **video** en **texto escrito** de forma autom�
 
 ## 📖 Cómo Usar la Aplicación
 
-1. **Abre la aplicación** (doble click en `Transcriptor IA.lnk`)
+1. **Abre la aplicación** (`TranscriptorIA.exe`, `TranscriptorIA.app` o el lanzador instalado)
 2. **Selecciona uno o varios archivos** de audio o video en la interfaz local
 3. **Configura el modelo, idioma y formato** de la transcripción
 4. **Haz click en "Iniciar cola"**
@@ -60,7 +58,7 @@ Convierte archivos de **audio** y **video** en **texto escrito** de forma autom�
 ## ❓ Preguntas Frecuentes
 
 ### ¿Necesito internet?
-La transcripción es local. La instalación y la descarga inicial del modelo Whisper sí necesitan internet.
+La transcripción es local. La descarga de la aplicación y la primera descarga del modelo Whisper necesitan internet; después el modelo queda en caché local.
 
 ### ¿Mis archivos se suben a algún servidor?
 **No.** Todo se procesa en tu computadora. Tus archivos nunca salen de aquí.
@@ -85,8 +83,8 @@ Sí. Se procesan en secuencia desde la cola.
 ## 🛠️ Solución de Problemas
 
 ### "No se puede abrir la aplicación"
-- Verifica que hayas ejecutado `INSTALAR.bat` primero
-- Si el problema persiste, haz click derecho en `INSTALAR.bat` → "Ejecutar como administrador"
+- Windows: confirma la advertencia de SmartScreen si confías en el artefacto descargado.
+- macOS: autoriza la app en Gatekeeper; los paquetes actuales no incluyen firma ni notarización.
 
 ### "Error al transcribir"
 - Verifica que el archivo no esté dañado

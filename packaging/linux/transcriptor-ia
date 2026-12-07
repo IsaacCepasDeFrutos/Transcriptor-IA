@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /opt/transcriptor-ia/TranscriptorIA "$@"

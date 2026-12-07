@@ -33,6 +33,9 @@ htmlcov/
 # PyInstaller
 # ================================
 *.spec
+!packaging/*.spec
+!packaging/*.txt
+!packaging/linux/*.desktop
 *.manifest
 *.exe.config
 /ui/web_dist/
@@ -247,3 +250,9 @@ compile_deprecated.ps1
 
 # Archivos del sistema
 .env
+
+# Fuentes de empaquetado
+!packaging/requirements-runtime.txt
+!packaging/requirements-build.txt
+!packaging/linux/*.desktop
+packaging/staging/

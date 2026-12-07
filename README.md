@@ -17,6 +17,7 @@ Transcriptor-IA/
 ├── frontend/                  # Aplicación Angular/TypeScript
 │   ├── src/                   # Componentes y cliente de API local
 │   └── package-lock.json      # Dependencias de build fijadas
+├── packaging/                 # Build nativo, dependencias y paquetes Linux
 ├── ui/                        # Servicio web local y recursos compilados
 │   ├── web.py                # API loopback, cola y workers
 │   ├── web_dist/browser/     # Build Angular (generado, no versionado)
@@ -92,7 +93,27 @@ cd ..
 
 Los instaladores compilan la interfaz si hace falta; las aplicaciones empaquetadas no requieren Node.js. El lanzador espera a que el servicio esté listo y abre Angular en el navegador predeterminado. Usa **Cerrar aplicación** para detener el servicio y cancelar de forma segura cualquier trabajo activo. El servidor escucha únicamente en `127.0.0.1`; los archivos se procesan en este equipo, se transfieren por bloques y las cargas temporales se eliminan al finalizar. Las transcripciones quedan en la carpeta de datos de Transcriptor IA.
 
-### Opción 2: Compilar a Ejecutable
+### Opción 2: Crear la aplicación nativa
+
+El workflow **Native application builds** compila en runners nativos para Windows x64, macOS Intel, macOS Apple Silicon y Linux x86_64. Para reproducirlo localmente, instala Node.js 22 y Python 3.11, compila Angular y ejecuta:
+
+```bash
+cd frontend
+npm ci
+npm run build
+cd ..
+python -m pip install --extra-index-url https://download.pytorch.org/whl/cpu -r packaging/requirements-build.txt
+bash packaging/build_ffmpeg.sh
+python packaging/build_native.py
+```
+
+En Unix, `build_ffmpeg.sh` requiere un compilador C, `make`, `curl`, `tar`, `xz` y `sha256sum`; la build nativa de Windows usa MSYS2/MINGW64. En Linux, instala `dpkg-deb` y `rpmbuild` y ejecuta `python packaging/build_linux_packages.py` para crear `.deb`, `.rpm` y el directorio con `PKGBUILD` para Arch. Las aplicaciones empaquetadas incluyen Python, dependencias, FFmpeg y Angular; no requieren Node.js, Python ni FFmpeg instalados. El modelo Whisper no se incluye: se descarga al realizar la primera transcripción y queda guardado localmente.
+
+Windows se distribuye como ZIP con `TranscriptorIA.exe`, macOS como `.app` en ZIP y Linux como paquetes Debian/RPM o con receta Arch. El paquete Linux se construye en Ubuntu 22.04 y requiere una distribución x86_64 con glibc 2.35 o posterior. No se incluyen certificados de firma ni notarización: Windows SmartScreen puede advertir y macOS Gatekeeper puede requerir autorización manual.
+
+La aplicación inicia el backend local y abre Angular en el navegador predeterminado. **Cerrar aplicación** detiene el servicio y cancela el trabajo activo de forma segura. Al cerrar la última pestaña con la X, el backend se detiene cuando expira el heartbeat, normalmente en unos 6 minutos. Una suspensión excepcionalmente larga del navegador puede retrasar o provocar esa detección.
+
+### Compilación heredada de Windows
 
 ```powershell
 # Instalar y compilar en un solo paso
@@ -153,8 +174,8 @@ Los instaladores compilan la interfaz si hace falta; las aplicaciones empaquetad
 ## **W** Requisitos del Sistema
 
 - **OS**: Windows, macOS (Intel y Apple Silicon) y Linux
-- **Python**: 3.8 - 3.12
-- **Node.js/npm**: solo para compilar o instalar desde el código fuente
+- **Python**: solo para desarrollar, ejecutar desde código fuente o compilar
+- **Node.js/npm**: solo para compilar Angular
 - **PowerShell**: 5.1+
 - **RAM**: 4+ GB (8+ GB recomendado)
 - **Disco**: 2+ GB espacio libre

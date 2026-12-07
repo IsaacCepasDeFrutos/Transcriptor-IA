@@ -23,6 +23,12 @@ from ui.event_bus import EventBus, EventType
 logger = logging.getLogger(__name__)
 HOST = "127.0.0.1"
 CHUNK_SIZE = 1024 * 1024
+CLIENT_HEARTBEAT_SECONDS = 15
+CLIENT_LEASE_SECONDS = 300
+CLIENT_SHUTDOWN_GRACE_SECONDS = 60
+CLIENT_STARTUP_GRACE_SECONDS = 180
+CLIENT_MONITOR_INTERVAL_SECONDS = 5
+CLIENT_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{16,128}\Z")
 ALLOWED_EXTENSIONS = {
     ".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma",
     ".aiff", ".aif", ".amr", ".ac3", ".mka", ".mpa", ".mp2", ".caf",
@@ -36,9 +42,62 @@ DEFAULT_SETTINGS = {
 }
 
 
+class ClientLeaseRegistry:
+    """Track browser tabs without relying on unload events."""
+    def __init__(
+        self,
+        lease_seconds=CLIENT_LEASE_SECONDS,
+        shutdown_grace_seconds=CLIENT_SHUTDOWN_GRACE_SECONDS,
+        startup_grace_seconds=CLIENT_STARTUP_GRACE_SECONDS,
+        clock=None,
+    ):
+        self.lease_seconds = lease_seconds
+        self.shutdown_grace_seconds = shutdown_grace_seconds
+        self.startup_grace_seconds = startup_grace_seconds
+        self._clock = clock or time.monotonic
+        self._lock = threading.Lock()
+        self._clients = {}
+        self._has_seen_client = False
+        self._no_clients_since = self._clock()
+
+    def heartbeat(self, client_id):
+        if not isinstance(client_id, str) or not CLIENT_ID_PATTERN.fullmatch(client_id):
+            raise ValueError("Identificador de pestaña no válido.")
+        now = self._clock()
+        with self._lock:
+            self._clients[client_id] = now
+            self._has_seen_client = True
+            self._no_clients_since = None
+
+    def should_shutdown(self):
+        now = self._clock()
+        with self._lock:
+            expired = [
+                client_id for client_id, last_seen in self._clients.items()
+                if now - last_seen >= self.lease_seconds
+            ]
+            for client_id in expired:
+                del self._clients[client_id]
+
+            if self._clients:
+                self._no_clients_since = None
+                return False
+
+            if self._no_clients_since is None:
+                self._no_clients_since = now
+            grace = self.shutdown_grace_seconds if self._has_seen_client else self.startup_grace_seconds
+            return now - self._no_clients_since >= grace
+
+
 def default_web_root():
     if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
-        return Path(getattr(sys, "_MEIPASS")) / "web"
+        executable_dir = Path(sys.executable).parent
+        candidates = (
+            Path(sys._MEIPASS) / "web",
+            executable_dir / "web",
+            executable_dir.parent / "Resources" / "web",
+        )
+        return next((path for path in candidates if (path / "index.html").is_file()), candidates[0])
     return Path(__file__).with_name("web_dist") / "browser"
 
 
@@ -389,7 +448,7 @@ class TranscriptionService:
             self._remove_staging(staging)
 
 
-def create_local_server(service, host=HOST, port=0, token=None, web_root=None):
+def create_local_server(service, host=HOST, port=0, token=None, web_root=None, lease_registry=None):
     if host != HOST:
         raise ValueError("El servicio solo puede enlazarse a 127.0.0.1.")
     token = token or uuid.uuid4().hex
@@ -520,6 +579,10 @@ def create_local_server(service, host=HOST, port=0, token=None, web_root=None):
                 elif path == "/api/start":
                     service.start_queue()
                     self._json(202, {"started": True})
+                elif path == "/api/lifecycle/heartbeat":
+                    body = self._body_json()
+                    self.server.client_leases.heartbeat(body.get("client_id"))
+                    self._json(200, {"alive": True})
                 elif path == "/api/shutdown":
                     self._json(202, {"shutting_down": True})
                     threading.Thread(
@@ -556,14 +619,41 @@ def create_local_server(service, host=HOST, port=0, token=None, web_root=None):
     server.daemon_threads = False
     server.block_on_close = True
     server.transcriptor_token = token
+    server.client_leases = lease_registry or ClientLeaseRegistry()
     return server
 
 
-def start_local_server(service, host=HOST, port=0, open_browser=True, readiness_timeout=10, web_root=None):
+def _monitor_client_leases(server, server_thread, interval):
+    while server_thread.is_alive():
+        time.sleep(interval)
+        if not server_thread.is_alive():
+            return
+        if server.client_leases.should_shutdown():
+            logger.info("No quedan pestañas activas; cerrando el servicio local.")
+            server.shutdown()
+            return
+
+
+def start_local_server(
+    service,
+    host=HOST,
+    port=0,
+    open_browser=True,
+    readiness_timeout=10,
+    web_root=None,
+    lease_registry=None,
+    monitor_interval=CLIENT_MONITOR_INTERVAL_SECONDS,
+):
     import urllib.request
     import webbrowser
 
-    server = create_local_server(service, host, port, web_root=web_root)
+    server = create_local_server(
+        service,
+        host,
+        port,
+        web_root=web_root,
+        lease_registry=lease_registry,
+    )
     url = f"http://{host}:{server.server_port}/"
     thread = threading.Thread(target=server.serve_forever, name="transcriptor-web-server", daemon=True)
     thread.start()
@@ -579,6 +669,13 @@ def start_local_server(service, host=HOST, port=0, open_browser=True, readiness_
         server.shutdown()
         server.server_close()
         raise RuntimeError("El servidor local no estuvo listo a tiempo.")
+    monitor_thread = threading.Thread(
+        target=_monitor_client_leases,
+        args=(server, thread, monitor_interval),
+        name="transcriptor-client-lifecycle",
+        daemon=True,
+    )
+    monitor_thread.start()
     if open_browser:
         webbrowser.open(url)
     return server, url, thread

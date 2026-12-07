@@ -77,4 +77,12 @@ export class TranscriptionApiService {
   shutdown(): Observable<{ shutting_down: boolean }> {
     return this.http.post<{ shutting_down: boolean }>('/api/shutdown', {}, { headers: this.headers });
   }
+
+  heartbeat(clientId: string): Observable<{ alive: boolean }> {
+    return this.http.post<{ alive: boolean }>(
+      '/api/lifecycle/heartbeat',
+      { client_id: clientId },
+      { headers: this.headers },
+    );
+  }
 }
