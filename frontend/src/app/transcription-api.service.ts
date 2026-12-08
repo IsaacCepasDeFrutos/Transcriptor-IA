@@ -3,13 +3,13 @@ import { Injectable, inject } from '@angular/core';
 import { Observable } from 'rxjs';
 
 export interface TranscriptionSettings {
+  preset: string;
   model: string;
   format: string;
   style: string;
   language: string;
   temperature: number;
   beam_size: number;
-  fast_mode: boolean;
   segment_videos: boolean;
 }
 
@@ -29,6 +29,7 @@ export interface AppState {
   jobs: TranscriptionJob[];
   settings: TranscriptionSettings;
   active_id: string | null;
+  warnings?: string[];
 }
 
 export interface UploadResponse {

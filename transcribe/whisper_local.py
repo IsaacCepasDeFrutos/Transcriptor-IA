@@ -143,18 +143,7 @@ def transcribe_file(model_name: str, device: str, file_path: str, segment: tuple
             result = model.transcribe(file_to_transcribe, **transcribe_options)
         except Exception as transcribe_error:
             logger.error(f"[transcribe_file] Error durante la transcripción: {type(transcribe_error).__name__}: {transcribe_error}")
-            # Intentar recuperación con modelo base si el error es de formato
-            if "format" in str(transcribe_error).lower() or "decode" in str(transcribe_error).lower():
-                logger.info(f"[transcribe_file] Intentando recuperación con modelo base...")
-                try:
-                    fallback_model = whisper.load_model("base", device=device)
-                    result = fallback_model.transcribe(file_to_transcribe, **transcribe_options)
-                    logger.info(f"[transcribe_file] Recuperación exitosa con modelo base")
-                except Exception as fallback_error:
-                    logger.error(f"[transcribe_file] Recuperación fallida: {type(fallback_error).__name__}: {fallback_error}")
-                    raise transcribe_error  # Re-lanzar el error original si la recuperación falla
-            else:
-                raise transcribe_error  # Re-lanzar el error original si no es un error recuperable
+            raise
         
         _elapsed = time.time() - _t0
         text = result.get("text", "")
@@ -273,18 +262,7 @@ def transcribe_with_model(model, file_path, segment: Optional[tuple] = None,
             result = model.transcribe(file_to_transcribe, **transcribe_options)
         except Exception as transcribe_error:
             logger.error(f"[transcribe_with_model] Error durante la transcripción: {type(transcribe_error).__name__}: {transcribe_error}")
-            # Intentar recuperación con modelo base si el error es de formato
-            if "format" in str(transcribe_error).lower() or "decode" in str(transcribe_error).lower():
-                logger.info(f"[transcribe_with_model] Intentando recuperación con modelo base...")
-                try:
-                    fallback_model = whisper.load_model("base", device=device)
-                    result = fallback_model.transcribe(file_to_transcribe, **transcribe_options)
-                    logger.info(f"[transcribe_with_model] Recuperación exitosa con modelo base")
-                except Exception as fallback_error:
-                    logger.error(f"[transcribe_with_model] Recuperación fallida: {type(fallback_error).__name__}: {fallback_error}")
-                    raise transcribe_error  # Re-lanzar el error original si la recuperación falla
-            else:
-                raise transcribe_error  # Re-lanzar el error original si no es un error recuperable
+            raise
         
         _elapsed = time.time() - _t0
         _text = result.get('text', '') if isinstance(result, dict) else str(result)

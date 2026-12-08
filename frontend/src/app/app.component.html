@@ -139,6 +139,8 @@
       </div>
       <p *ngIf="uploadProgress" class="muted" role="status">{{ uploadProgress }}</p>
       <p *ngIf="notice" class="notice" [class.error]="noticeIsError" role="status">{{ notice }}</p>
+      <p *ngFor="let warning of state.warnings" class="notice" role="status">{{ warning }}</p>
+      <p class="muted">Pausa y cancelación se aplican en puntos de control; no interrumpen una inferencia en curso.</p>
     </section>
 
     <section id="cola" class="card queue-card" aria-labelledby="queue-title">
@@ -177,7 +179,18 @@
 
     <section id="configuracion" class="card configuration-card" aria-labelledby="settings-title">
       <h2 id="settings-title">Configuración</h2>
+      <p class="muted">Perfiles provisionales pendientes de medir con voz natural. Calidad no garantiza mayor precisión ni memoria suficiente en todos los equipos. Temperatura de los perfiles: 0.</p>
       <div class="settings">
+        <div class="setting">
+          <label for="preset">Perfil de transcripción</label>
+          <select id="preset" [(ngModel)]="settings.preset" (ngModelChange)="applyPreset()">
+            <option value="fast">Rápido · tiny · beam 1</option>
+            <option value="balanced">Equilibrado · small · beam 5</option>
+            <option value="quality">Calidad · medium · beam 5</option>
+            <option value="custom">Personalizado</option>
+          </select>
+          <p class="muted">Rápido: menor espera, posible pérdida de precisión. Calidad: más recursos y espera.</p>
+        </div>
         <div class="setting">
           <div class="setting-heading">
             <app-info-tip
@@ -185,7 +198,7 @@
               explanation="Whisper es el sistema que reconoce la voz y la convierte en texto. Los modelos pequeños suelen tardar menos y usar menos memoria; los grandes pueden captar más detalles y necesitan más recursos."
             ><label infoTrigger for="model">Modelo Whisper</label></app-info-tip>
           </div>
-          <select id="model" [(ngModel)]="settings.model">
+          <select id="model" [(ngModel)]="settings.model" [disabled]="settings.preset !== 'custom'">
             <option value="tiny">tiny</option><option value="base">base</option><option value="small">small</option>
             <option value="medium">medium</option><option value="large">large</option>
           </select>
@@ -238,7 +251,7 @@
               explanation="Controla cuánto puede variar la elección de palabras. Un valor bajo suele dar resultados más consistentes; no se refiere a la temperatura del equipo."
             ><label infoTrigger for="temperature">Temperatura: {{ settings.temperature | number:'1.1-1' }}</label></app-info-tip>
           </div>
-          <input id="temperature" type="range" min="0" max="1" step="0.1" [(ngModel)]="settings.temperature">
+          <input id="temperature" type="range" min="0" max="1" step="0.1" [(ngModel)]="settings.temperature" [disabled]="settings.preset !== 'custom'">
         </div>
         <div class="setting">
           <div class="setting-heading">
@@ -247,18 +260,12 @@
               explanation="Indica cuántas alternativas de palabras compara el modelo al transcribir. Un valor mayor puede tardar más y usar más recursos."
             ><label infoTrigger for="beam">Anchura de búsqueda (1–10)</label></app-info-tip>
           </div>
-          <input id="beam" type="number" min="1" max="10" [(ngModel)]="settings.beam_size">
-        </div>
-        <div class="checkbox-setting">
-          <app-info-tip
-            topic="el modo rápido"
-            explanation="Intenta dividir el audio en partes para agilizar la transcripción. Si esa función no está disponible, se procesa el archivo completo."
-            ><label infoTrigger class="checkbox" for="fast"><input id="fast" type="checkbox" [(ngModel)]="settings.fast_mode"> Modo rápido</label></app-info-tip>
+          <input id="beam" type="number" min="1" max="10" [(ngModel)]="settings.beam_size" [disabled]="settings.preset !== 'custom'">
         </div>
         <div class="checkbox-setting">
           <app-info-tip
             topic="la segmentación de archivos largos"
-            explanation="Divide el audio en fragmentos de hasta 60 segundos para procesarlo por partes. El archivo original no se modifica."
+            explanation="Divide el audio en fragmentos de hasta 60 segundos. No garantiza mayor velocidad y puede perder contexto entre fragmentos. El archivo original no se modifica."
             ><label infoTrigger class="checkbox" for="segments">
             <input id="segments" type="checkbox" [(ngModel)]="settings.segment_videos">
             Segmentar archivos largos
