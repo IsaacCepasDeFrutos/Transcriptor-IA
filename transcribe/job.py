@@ -25,7 +25,8 @@ class TranscriptionJob:
         file_path: str,
         model_name: str,
         device: str,
-        segments: Optional[List[Tuple[int, int]]] = None
+        segments: Optional[List[Tuple[int, int]]] = None,
+        validation: Optional[dict] = None,
     ):
         # Identificador único del job
         self.job_id: str = str(uuid.uuid4())
@@ -34,6 +35,8 @@ class TranscriptionJob:
         self.model_name = model_name
         self.device = device
         self.segments = segments or [None]
+        self.validation = validation
+        self.auto_segment_duration = None
 
         self.status: JobStatus = JobStatus.CREATED
         self.progress: float = 0.0

@@ -1,6 +1,7 @@
 import http.client
 import io
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import tempfile
 import threading
@@ -358,6 +359,35 @@ class LocalWebTests(unittest.TestCase):
         self.assertEqual(record["path"].read_bytes(), b"audio bytes")
         self.assertEqual(self.service.state()["jobs"][0]["status"], "queued")
 
+    def test_server_remains_responsive_while_media_is_validated(self):
+        started = threading.Event()
+        release = threading.Event()
+
+        def validate(_path):
+            started.set()
+            if not release.wait(5):
+                raise TimeoutError("La prueba no liberó la validación.")
+            return {"valid": True, "error": None}
+
+        def upload():
+            with self.request(
+                "/api/files", "POST", b"audio",
+                self.auth({"X-Filename": "sample.wav", "Content-Length": "5"}),
+            ) as response:
+                return json.load(response)["id"]
+
+        self.service.media_validator = validate
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(upload)
+            try:
+                self.assertTrue(started.wait(2))
+                self.assertFalse(future.done())
+                with self.request("/api/state", headers=self.auth()) as response:
+                    self.assertEqual(json.load(response)["jobs"], [])
+            finally:
+                release.set()
+            self.assertTrue(future.result(timeout=2))
+
     def test_folder_upload_preserves_subdirectories_in_staging_and_output(self):
         relative_path = "Curso/subtema/grabación.wav"
         response = self.request(
@@ -562,6 +592,8 @@ class LocalWebTests(unittest.TestCase):
         self.assertEqual(status, "cancelled")
 
     def test_start_worker_publishes_output_and_cleans_upload(self):
+        validation = {"valid": True, "duration": 12.5, "channels": 1, "frame_rate": 16000, "error": None}
+        self.service.media_validator = lambda _path: validation
         response = self.request(
             "/api/files", "POST", b"audio", self.auth({"X-Filename": "sample.wav", "Content-Length": "5"}),
         )
@@ -576,6 +608,7 @@ class LocalWebTests(unittest.TestCase):
                 break
             time.sleep(0.02)
         self.assertEqual(job["status"], "done")
+        self.assertIs(self.service._jobs[job_id]["job"].validation, validation)
         self.assertFalse(staging.exists())
         self.assertEqual((self.service.output_dir / "sample.txt").read_text(), "local transcript")
         with urlopen(self.origin + f"/api/jobs/{job_id}/output") as output:

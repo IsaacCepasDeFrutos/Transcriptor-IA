@@ -6,7 +6,7 @@ from pathlib import Path
 import whisper
 from pydub import AudioSegment
 from transcribe.whisper_local import transcribe_file, transcribe_with_model
-from transcribe.media import load_audio_segment, validate_audio_file
+from transcribe.media import validate_audio_file, validation_is_current
 import time
 from transcribe.job import TranscriptionJob
 from transcribe.settings import OutputFormat, TranscriptStyle
@@ -35,19 +35,24 @@ def get_audio_duration(file_path):
     return validation['duration'] if validation['valid'] else None
 
 
-def generate_segments_by_duration(file_path, segment_duration_seconds=60):
+def generate_segments_by_duration(file_path, segment_duration_seconds=60, duration=None):
     """
     Genera segmentos automáticos basados en la duración del archivo.
     Si el archivo dura menos de segment_duration_seconds: retorna [None] (sin segmentos)
     Si dura más: retorna lista de tuplas (start_time, end_time) en segundos
     """
-    duration = get_audio_duration(file_path)
-    if duration is None or duration < segment_duration_seconds:
+    if duration is None:
+        duration = get_audio_duration(file_path)
+    if duration is None:
+        raise ValueError(f"No se pudo obtener la duración de {file_path}")
+    if duration < segment_duration_seconds:
         logger.info(f"[generate_segments] {Path(file_path).name}: {duration:.1f}s < {segment_duration_seconds}s → sin segmentación")
         return [None]
     
     segments = []
-    for start in range(0, int(duration), segment_duration_seconds):
+    for start in range(0, int(duration) + 1, segment_duration_seconds):
+        if start >= duration:
+            break
         end = min(start + segment_duration_seconds, duration)
         segments.append((start, end))
     
@@ -143,7 +148,10 @@ class TranscriptionWorker(threading.Thread):
                 
             # Validar archivo antes de procesar
             logger.info(f"[Worker #{self.worker_id}] Validando archivo...")
-            validation = validate_audio_file(self.job.file_path)
+            validation = self.job.validation
+            if not validation_is_current(self.job.file_path, validation):
+                validation = validate_audio_file(self.job.file_path)
+                self.job.validation = validation
             if not validation['valid']:
                 error_msg = f"Archivo inválido: {validation['error']}"
                 logger.error(f"[Worker #{self.worker_id}] {error_msg}")
@@ -155,6 +163,11 @@ class TranscriptionWorker(threading.Thread):
             file_duration = validation['duration']
             channels = validation['channels']
             frame_rate = validation['frame_rate']
+            if self.job.auto_segment_duration is not None:
+                self.job.segments = generate_segments_by_duration(
+                    self.job.file_path, self.job.auto_segment_duration, duration=file_duration,
+                )
+                self.job.results = ["" for _ in self.job.segments]
             logger.info(f"[Worker #{self.worker_id}] Archivo válido: {file_duration:.2f}s, {channels}ch, {frame_rate}Hz")
             self.event_bus.emit(EventType.LOG, f"📋 Archivo: {self.job.file_path.name} ({file_duration:.1f}s, {channels}ch, {frame_rate}Hz)")
             
@@ -271,6 +284,7 @@ class TranscriptionWorker(threading.Thread):
                 self.event_bus.emit(EventType.LOG, f"↩ Retomando desde segmento {start_idx + 1}/{n_segments}")
                 logger.info(f"[Worker #{self.worker_id}] Reanudando: start_idx={start_idx}, cumulative={cumulative:.3f}")
 
+            decoded_audio = None
             # Transcribir cada segmento con pasos internos
             for idx, segment in enumerate(self.job.segments):
                 # Saltar segmentos ya completados (reanudación desde checkpoint)
@@ -299,62 +313,14 @@ class TranscriptionWorker(threading.Thread):
                 seg_weight = per_segment_weight
                 # Preparación (extracción) si aplica
                 if segment:
-                    try:
-                        from app_config import get_temp_dir
-                        # extraer temporalmente
-                        start, end = segment
-                        logger.info(f"[Worker] Extrayendo segmento {start}-{end}s de {self.job.file_path}")
-                        
-                        audio = load_audio_segment(self.job.file_path)
-                        logger.info(f"[Worker] Audio cargado: {len(audio)/1000}s")
-                        
-                        audio_segment = audio[start*1000:end*1000]
-                        logger.info(f"[Worker] Segmento extraido: {len(audio_segment)/1000}s")
-                        
-                        # Asegurar que el directorio temporal existe
-                        temp_dir = get_temp_dir()
-                        logger.info(f"[Worker] Temp dir: {temp_dir} (tipo: {type(temp_dir)})")
-                        
-                        temp_file = temp_dir / "temp_segment.wav"
-                        logger.info(f"[Worker] Temp file: {temp_file} (tipo: {type(temp_file)})")
-                        
-                        temp_file.parent.mkdir(parents=True, exist_ok=True)
-                        logger.info(f"[Worker] Directorio verificado: {temp_file.parent.exists()}")
-                        
-                        # Exportar con path como string y validaciones robustas
-                        temp_file_str = str(temp_file)
-                        logger.info(f"[Worker] Exportando a: {temp_file_str} (tipo: {type(temp_file_str)})")
-                        logger.info(f"[Worker] audio_segment: len={len(audio_segment)}ms, type={type(audio_segment)}")
-                        logger.info(f"[Worker] pydub ffmpeg: {getattr(AudioSegment, 'ffmpeg', 'NO CONFIGURADO')}")
-                        
-                        # Validar que audio_segment es válido
-                        if not audio_segment or len(audio_segment) == 0:
-                            raise ValueError("El segmento de audio está vacío")
-                        
-                        # Exportar con parámetros explícitos y manejo de errores
-                        try:
-                            audio_segment.export(
-                                temp_file_str,
-                                format="wav",
-                                codec="pcm_s16le",
-                                parameters=["-ar", "16000", "-ac", "1"]
-                            )
-                            logger.info(f"[Worker] Export completado exitosamente")
-                        except Exception as export_error:
-                            logger.error(f"[Worker] Error en export: {type(export_error).__name__}: {export_error}", exc_info=True)
-                            # Intentar export simple como fallback
-                            logger.info(f"[Worker] Intentando export fallback con file handle...")
-                            with open(temp_file_str, 'wb') as f:
-                                audio_segment.export(f, format="wav")
-                            logger.info(f"[Worker] Export fallback exitoso")
-                        
-                        logger.info(f"[Worker] Archivo creado: {Path(temp_file_str).exists()}")
-                        
-                        file_to_transcribe = temp_file_str
-                        
-                    except Exception as e:
-                        logger.error(f"[Worker] Error en extraccion de segmento: {type(e).__name__}: {str(e)}", exc_info=True)
-                        raise
+                    if decoded_audio is None:
+                        self.event_bus.emit(EventType.LOG, "Preparando audio para los segmentos...")
+                        decoded_audio = whisper.load_audio(str(self.job.file_path))
+                    start, end = segment
+                    sample_rate = whisper.audio.SAMPLE_RATE
+                    file_to_transcribe = decoded_audio[int(start * sample_rate):int(end * sample_rate)]
+                    if not len(file_to_transcribe):
+                        raise ValueError(f"El segmento {start}-{end}s de audio está vacío.")
                     cumulative += seg_weight * prep_frac
                     prep_completed_weight += seg_weight * prep_frac
                     # Emitir JOB_UPDATE prep (usar ETA basado en transcribed seconds si disponible)
@@ -383,7 +349,6 @@ class TranscriptionWorker(threading.Thread):
                     file_to_transcribe = str(self.job.file_path)
 
                 # Transcribir
-                # Transcribe the prepared file (if we created a temp file, pass no segment)
                 # calcular duración del segmento en segundos
                 segment_duration = None
                 if segment:
@@ -537,14 +502,6 @@ class TranscriptionWorker(threading.Thread):
 
                 _seg_elapsed = time.time() - _seg_t0
                 logger.info(f"[Worker #{self.worker_id}] Segmento {idx+1} completado en {_seg_elapsed:.1f}s totales")
-                # limpiar archivo temporal si existió
-                if segment:
-                    try:
-                        temp_file.unlink(missing_ok=True)
-                        logger.info(f"[Worker #{self.worker_id}] Temporal eliminado: {temp_file}")
-                    except Exception:
-                        pass
-
                 # ── CHECKPOINT ─────────────────────────────────────────────────────
                 # Guardar progreso a disco tras cada segmento: si el programa se cierra
                 # o el PC se apaga, al día siguiente la transcripción se reanudará aquí.

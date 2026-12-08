@@ -180,7 +180,7 @@ def transcribe_file(model_name: str, device: str, file_path: str, segment: tuple
         raise
 
 
-def transcribe_with_model(model, file_path: str, segment: Optional[tuple] = None,
+def transcribe_with_model(model, file_path, segment: Optional[tuple] = None,
                          language: str = None, temperature: float = 0.0, beam_size: int = 5):
     """Transcribe using an already-loaded `model`.
 
@@ -188,8 +188,12 @@ def transcribe_with_model(model, file_path: str, segment: Optional[tuple] = None
     """
     
     try:
-        file_path = str(file_path)
-        logger.info(f"[transcribe_with_model] Iniciando transcripcion: {file_path}")
+        if isinstance(file_path, (str, Path)):
+            file_path = str(file_path)
+            source_description = file_path
+        else:
+            source_description = "audio en memoria"
+        logger.info(f"[transcribe_with_model] Iniciando transcripcion: {source_description}")
         logger.info(f"[transcribe_with_model] Segment: {segment}")
         
         # Inicializar temp_file como None
@@ -252,7 +256,7 @@ def transcribe_with_model(model, file_path: str, segment: Optional[tuple] = None
             file_to_transcribe = file_path
             logger.info(f"[transcribe_with_model] Usando archivo completo")
 
-        logger.info(f"[transcribe_with_model] Transcribiendo: {file_to_transcribe}")
+        logger.info(f"[transcribe_with_model] Transcribiendo: {source_description}")
         logger.info(f"[transcribe_with_model] Opciones: lang={language or 'auto'}, temp={temperature}, beam={beam_size}")
         
         # Construir opciones de transcripción

@@ -21,12 +21,15 @@ def build():
         )
 
     ffmpeg_name = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+    ffprobe_name = "ffprobe.exe" if os.name == "nt" else "ffprobe"
     ffmpeg_candidate = STAGING / "ffmpeg" / ffmpeg_name
+    ffprobe_candidate = STAGING / "ffmpeg" / ffprobe_name
     ffmpeg_source = STAGING / "ffmpeg-7.0.2.tar.xz"
     ffmpeg_license = STAGING / "FFmpeg-LICENSE.txt"
-    if not ffmpeg_candidate.is_file() or not ffmpeg_source.is_file() or not ffmpeg_license.is_file():
+    if not all(path.is_file() for path in (ffmpeg_candidate, ffprobe_candidate, ffmpeg_source, ffmpeg_license)):
         raise SystemExit("Faltan las fuentes o la licencia de FFmpeg. Ejecuta packaging/build_ffmpeg.sh.")
     ffmpeg = ffmpeg_candidate.resolve(strict=True)
+    ffprobe = ffprobe_candidate.resolve(strict=True)
     ffmpeg_build = subprocess.run(
         [str(ffmpeg), "-version"], capture_output=True, text=True, check=True
     ).stdout
@@ -60,6 +63,8 @@ def build():
         f"{ROOT / 'packaging' / 'THIRD_PARTY_NOTICES.md'}{separator}.",
         "--add-binary",
         f"{ffmpeg}{separator}ffmpeg",
+        "--add-binary",
+        f"{ffprobe}{separator}ffmpeg",
         "--collect-all",
         "whisper",
         "--collect-all",

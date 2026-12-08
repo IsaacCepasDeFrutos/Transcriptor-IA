@@ -222,6 +222,7 @@ class TranscriptionService:
                     "staging": staging, "status": "queued", "progress": 0.0,
                     "message": "En cola", "eta": None, "output": None,
                     "error": None, "logs": [], "worker": None,
+                    "validation": validation,
                     "cancel_requested": False,
                 }
                 self._pending.append(job_id)
@@ -303,16 +304,18 @@ class TranscriptionService:
             settings = dict(self.settings)
         language = settings["language"] if settings["language"] != "auto" else None
         segments = [None]
-        if settings["segment_videos"]:
-            from transcribe.worker import generate_segments_by_duration
-            segments = generate_segments_by_duration(record["path"], segment_duration_seconds=60)
-        elif settings["fast_mode"]:
+        if not settings["segment_videos"] and settings["fast_mode"]:
             try:
                 from transcribe.audio_splitter import split_audio
                 segments = split_audio(record["path"])
             except (ImportError, OSError, ValueError):
                 segments = [None]
-        job = TranscriptionJob(str(record["path"]), settings["model"], self.device, segments)
+        job = TranscriptionJob(
+            str(record["path"]), settings["model"], self.device, segments,
+            validation=record["validation"],
+        )
+        if settings["segment_videos"]:
+            job.auto_segment_duration = 60
         job.settings = TranscriptionSettings(
             output_format=OutputFormat[settings["format"]],
             style=TranscriptStyle[settings["style"]], language=language,

@@ -93,6 +93,8 @@ cd ..
 
 Los instaladores compilan la interfaz si hace falta; las aplicaciones empaquetadas no requieren Node.js. El lanzador espera a que el servicio esté listo y abre Angular en el navegador predeterminado. Usa **Cerrar aplicación** para detener el servicio y cancelar de forma segura cualquier trabajo activo. El servidor escucha únicamente en `127.0.0.1`; los archivos se procesan en este equipo, se transfieren por bloques y las cargas temporales se eliminan al finalizar. Las transcripciones quedan en la carpeta de datos de Transcriptor IA.
 
+La aplicación analiza la duración y la pista de audio con `ffprobe`, sin decodificar el archivo completo al añadirlo. Si ejecutas desde código fuente, instala FFmpeg con `ffprobe`; las nuevas compilaciones nativas incluyen ambos. Los errores que solo aparecen al decodificar el contenido se notifican durante la transcripción.
+
 ### Opción 2: Crear la aplicación nativa
 
 El workflow **Native application builds** compila en runners nativos para Windows x64, macOS Intel, macOS Apple Silicon y Linux x86_64. Solo se ejecuta manualmente: en GitHub, abre **Actions → Native application builds → Run workflow**, selecciona la rama y pulsa **Run workflow**. Cada ejecución compila las cuatro plataformas y ejecuta las pruebas de Python; los artefactos se pueden descargar desde la ejecución. Los commits, las pull requests y los merges no lo ejecutan automáticamente.

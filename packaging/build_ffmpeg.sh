@@ -33,7 +33,6 @@ CONFIGURE_ARGS=(
     --disable-doc
     --disable-debug
     --disable-ffplay
-    --disable-ffprobe
     --enable-static
     --disable-shared
 )
@@ -60,9 +59,11 @@ STAGING="$ROOT/packaging/staging"
 mkdir -p "$STAGING/ffmpeg"
 if [[ "$(uname -s)" == MINGW* ]]; then
     cp ffmpeg.exe "$STAGING/ffmpeg/ffmpeg.exe"
+    cp ffprobe.exe "$STAGING/ffmpeg/ffprobe.exe"
 else
     cp ffmpeg "$STAGING/ffmpeg/ffmpeg"
-    chmod 755 "$STAGING/ffmpeg/ffmpeg"
+    cp ffprobe "$STAGING/ffmpeg/ffprobe"
+    chmod 755 "$STAGING/ffmpeg/ffmpeg" "$STAGING/ffmpeg/ffprobe"
 fi
 cp "$SOURCE_ARCHIVE" "$STAGING/ffmpeg-$VERSION.tar.xz"
 cp COPYING.LGPLv2.1 "$STAGING/FFmpeg-LICENSE.txt"

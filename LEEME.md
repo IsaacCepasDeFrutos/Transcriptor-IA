@@ -43,7 +43,7 @@ Convierte archivos de **audio** y **video** en **texto escrito** de forma autom�
 **Audio:** MP3, WAV, M4A, FLAC, OGG, WMA, AAC  
 **Video:** MP4, AVI, MKV, MOV, WMV, FLV, WEBM
 
-Al añadir una carpeta se omiten los formatos no admitidos y se valida que el contenido de cada archivo sea audio/vídeo decodificable antes de encolarlo; los archivos de texto, imágenes y medios dañados no entran en la cola y se informa del error. La selección de carpetas requiere un navegador de escritorio actual compatible con `webkitdirectory`. Si no aparece «Añadir carpeta», puedes arrastrar los archivos o seleccionarlos de forma individual.
+Al añadir una carpeta se omiten los formatos no admitidos y se comprueba que cada archivo tenga una pista de audio con metadatos válidos. Los errores que solo se detectan al decodificar el contenido se notifican durante la transcripción. La selección de carpetas requiere un navegador de escritorio actual compatible con `webkitdirectory`. Si no aparece «Añadir carpeta», puedes arrastrar los archivos o seleccionarlos de forma individual.
 
 ---
 
