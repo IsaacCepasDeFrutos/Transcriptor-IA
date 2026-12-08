@@ -439,6 +439,7 @@ def run_benchmark(
             ),
             "clips": [],
         }
+        queue_started = time.perf_counter()
         loaded = None
         if selected_mode == "resident":
             load_started = time.perf_counter()
@@ -528,6 +529,8 @@ def run_benchmark(
                 },
             }
             mode_entry["clips"].append(clip_summary)
+        mode_entry["queue_total_seconds"] = time.perf_counter() - queue_started
+        mode_entry["queue_job_count"] = len(clips) * repetitions
         repetitions_quality = []
         for repetition in range(repetitions):
             rows = [

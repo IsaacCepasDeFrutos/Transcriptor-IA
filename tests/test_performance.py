@@ -64,6 +64,53 @@ class QualityGuardTests(unittest.TestCase):
 
 
 class QueueModelTests(unittest.TestCase):
+    def test_cancel_or_close_while_worker_is_being_created(self):
+        for action in ("cancel", "close"):
+            with self.subTest(action=action), tempfile.TemporaryDirectory() as directory:
+                creating = threading.Event()
+                proceed = threading.Event()
+
+                def factory(job, bus):
+                    creating.set()
+                    proceed.wait(5)
+                    return TranscriptionWorker(job, bus)
+
+                service = TranscriptionService(
+                    directory, worker_factory=factory,
+                    media_validator=lambda _path: dict(valid=True),
+                )
+                job_id = service.add_stream("audio.wav", io.BytesIO(b"audio"), 5)
+                try:
+                    service.start_queue()
+                    dispatcher = service._dispatcher
+                    self.assertTrue(creating.wait(5))
+                    if action == "cancel":
+                        service.cancel(job_id)
+                        closer = None
+                    else:
+                        closer = threading.Thread(target=service.close)
+                        closer.start()
+                        # Observe the close request while creation is still blocked.
+                        deadline = threading.Event()
+                        for _ in range(100):
+                            with service._lock:
+                                stopping = service._stopping
+                            if stopping:
+                                break
+                            deadline.wait(0.01)
+                        self.assertTrue(stopping)
+                    proceed.set()
+                    dispatcher.join(5)
+                    self.assertFalse(dispatcher.is_alive())
+                    if closer:
+                        closer.join(5)
+                        self.assertFalse(closer.is_alive())
+                    self.assertEqual(service.state()["jobs"][0]["status"], "cancelled")
+                    self.assertIsNone(service._models._model)
+                finally:
+                    proceed.set()
+                    service.close()
+
     def test_key_changes_reload_and_failed_load_is_not_retained(self):
         manager = QueueModelManager()
         loader = Mock(side_effect=lambda *_args, **_kwargs: object())
@@ -162,9 +209,10 @@ class QueueModelTests(unittest.TestCase):
         self.assertTrue(any("load failed" in error for error in errors))
         self.assertIsNone(manager._model)
 
-    def run_queue(self, change_model=False, fail_first=False):
+    def run_queue(self, change_model=False, fail_first=False, output_format="TXT"):
         with tempfile.TemporaryDirectory() as directory:
             service = TranscriptionService(directory, default_model="tiny")
+            service.set_settings(dict(service.settings, language="es", format=output_format))
             self.addCleanup(service.close)
             buffer = io.BytesIO()
             with wave.open(buffer, "wb") as audio:
@@ -198,11 +246,20 @@ class QueueModelTests(unittest.TestCase):
             self.assertEqual([job["status"] for job in state["jobs"]],
                              ["error" if fail_first else "done", "done"])
             self.assertIsNone(service._models._model)
-            self.assertEqual(service.output_path(ids[1]).read_text(), "hola")
+            output = service.output_path(ids[1]).read_text()
+            expected = "hola" if output_format == "TXT" else "1\n00:00:00,000 --> 00:00:00,100\nhola\n"
+            self.assertEqual(output, expected)
+            if not fail_first:
+                self.assertEqual(service.output_path(ids[0]).read_text(), output)
+            for options in calls:
+                self.assertEqual(options, {"language": "es", "temperature": 0.0, "beam_size": 5})
             return service
 
     def test_two_compatible_jobs_load_once_and_release_at_queue_end(self):
         self.run_queue()
+
+    def test_reuse_preserves_subtitle_text_language_and_timestamps(self):
+        self.run_queue(output_format="SRT")
 
     def test_configuration_is_read_for_each_job_and_changes_reload(self):
         self.run_queue(change_model=True)

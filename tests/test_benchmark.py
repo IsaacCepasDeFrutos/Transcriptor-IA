@@ -214,6 +214,10 @@ class BenchmarkCliTests(unittest.TestCase):
                 )
             auto = report["modes"]["resident_auto"]
             explicit = report["modes"]["resident_explicit"]
+            self.assertEqual(auto["queue_job_count"], 3)
+            self.assertGreaterEqual(auto["queue_total_seconds"], auto["model_load_seconds"])
+            self.assertEqual(explicit["queue_job_count"], 3)
+            self.assertGreaterEqual(explicit["queue_total_seconds"], explicit["model_load_seconds"])
             clip_report = auto["clips"][0]
             explicit_clip = explicit["clips"][0]
             self.assertEqual(len(clip_report["repetitions"]), 3)

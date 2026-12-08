@@ -330,6 +330,18 @@ del entorno/modelo. Una media no debe ocultar regresiones. No se autoriza un
 cambio de backend ni se consideran definitivos los presets sin esas mediciones;
 CUDA y el ejecutable multiplataforma requieren validación separada.
 
+**Estado de la evaluación (2026-12-08):** el registro auditable está en
+[`benchmarks/evaluation.json`](benchmarks/evaluation.json), con entorno,
+comandos, hashes del corpus generado y errores observados. Se instaló
+faster-whisper 1.2.1 únicamente en el entorno temporal de evaluación y se
+comprobó el soporte CPU `float32`/`int8` de CTranslate2. Las descargas de pesos
+de ambos motores fallaron por DNS y no había copias locales. **No se ha medido
+inferencia ni demostrado una mejora de latencia o calidad.** Para completar
+la línea base y la comparación hacen falta los pesos y un corpus autorizado
+de voz natural con referencias revisadas. Tampoco se ha validado aquí el
+ejecutable empaquetado. No debe interpretarse este registro como cumplimiento
+de esas validaciones pendientes.
+
 ## 🔗 Enlaces Útiles
 
 - **Manual de Usuario**: [LEEME.md](LEEME.md) - Documentación para usuarios finales

@@ -354,6 +354,9 @@ class TranscriptionService:
             record["job"] = job
             record["worker"] = worker
             self._worker = worker
+            if self._stopping or record["cancel_requested"]:
+                record["cancel_requested"] = True
+                worker.cancel()
         worker.start()
         while worker.is_alive():
             worker.join(0.2)
@@ -456,7 +459,8 @@ class TranscriptionService:
             elif record["status"] in {"running", "paused"}:
                 record["cancel_requested"] = True
                 record["status"], record["message"] = "cancelling", "Cancelando"
-                record["worker"].cancel()
+                if record.get("worker"):
+                    record["worker"].cancel()
                 return
             else:
                 raise ValueError("El trabajo ya ha terminado.")

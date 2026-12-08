@@ -1,0 +1,123 @@
+{
+  "schema_version": 1,
+  "observed_at_utc": "2026-12-08T14:55:11Z",
+  "benchmark_source_commit": "4b5f0c6",
+  "status": "blocked_before_inference",
+  "environment": {
+    "platform": "Linux-7.0.0-1020-azure-x86_64-with-glibc2.39",
+    "processor": "x86_64",
+    "logical_cpu_count": 2,
+    "physical_memory_bytes": 8316874752,
+    "python": "3.12.3",
+    "torch": "2.10.0+cu128",
+    "openai_whisper": "20250625",
+    "faster_whisper": "1.2.1",
+    "ctranslate2": "4.9.2",
+    "pyav": "19.0.2",
+    "onnxruntime": "1.32.0",
+    "ffmpeg": "6.1.1-3ubuntu5",
+    "espeak_ng": "1.51",
+    "intended_device": "cpu",
+    "intended_threads": 1,
+    "ctranslate2_supported_cpu_compute_types": ["float32", "int16", "int8", "int8_float32"],
+    "installed_distribution_sizes": {
+      "method": "Sum of on-disk sizes of files listed in each installed distribution's metadata; not an incremental installation or wheel-download size. Shared files and transitive dependencies not listed here are not accounted for.",
+      "faster_whisper_bytes": 1502040,
+      "ctranslate2_bytes": 89366107,
+      "pyav_bytes": 132199728,
+      "onnxruntime_bytes": 79934864
+    }
+  },
+  "corpus": {
+    "status": "generated_and_sha256_verified",
+    "command": "python -m benchmarks.run build-synthetic --output benchmarks/.evaluation-work/corpus --seed 1729",
+    "manifest_sha256": "397cf2b5a75b625ceda5f8144ced887f9f35f99e80a5c0c2293394a67646560e",
+    "generator": "benchmarks.synthetic.build_synthetic_corpus",
+    "generator_version": "eSpeak NG 1.51",
+    "seed": 1729,
+    "sample_rate_hz": 22050,
+    "source": "Authored reference text synthesized locally with eSpeak NG; not natural speech.",
+    "license": "Locally generated synthetic data; no redistribution rights asserted. Review eSpeak NG and voice-data licensing before redistribution.",
+    "voice_settings": {
+      "en": "en-us",
+      "es": "es",
+      "alternating_pitch_settings": [35, 65],
+      "speech_rate_words_per_minute": 150
+    },
+    "conditions": ["deterministic low-level synthetic noise", "silence", "alternating synthetic pitch profiles"],
+    "limitations": [
+      "Synthetic speech is a smoke test, not a human-reviewed natural-speech quality evaluation.",
+      "Alternating pitch profiles are a multi-voice proxy, not distinct human speakers.",
+      "Reference timestamps are synthesis-chunk boundaries, not annotated phoneme boundaries.",
+      "Generated corpus files were removed after verification; regenerate with the recorded command and tool version."
+    ],
+    "clips": [
+      {
+        "id": "en_short",
+        "language": "en",
+        "duration_seconds": 20,
+        "reference_segments": 3,
+        "sha256": "29a349b142cdc544411e49d7637b6722103f9aad2060f1755aa50087aad73027"
+      },
+      {
+        "id": "en_medium",
+        "language": "en",
+        "duration_seconds": 120,
+        "reference_segments": 19,
+        "sha256": "181d40ea3f9dccd1ac09648900ef2631993be608d69c4d7d39eb5f3a7b2eefe0"
+      },
+      {
+        "id": "es_short",
+        "language": "es",
+        "duration_seconds": 20,
+        "reference_segments": 3,
+        "sha256": "09e2aaa5a812bedb3b71a6053139d6ce88f94281d9e32a8cd30a5d761e0b22ce"
+      },
+      {
+        "id": "es_medium",
+        "language": "es",
+        "duration_seconds": 120,
+        "reference_segments": 19,
+        "sha256": "ec856a2a5eab8ce71ff61a02f447b2a8360709f2a9709518fa5b7b389c349244"
+      }
+    ]
+  },
+  "checks": [
+    {
+      "operation": "OpenAI Whisper tiny explicit preparation",
+      "command": "/tmp/transcriptor-perf-venv/bin/python -B -m benchmarks.run prepare --backend whisper --model tiny --download-dir benchmarks/.evaluation-work/whisper-model --report benchmarks/.evaluation-work/whisper-prepare.json",
+      "exit_code": 2,
+      "error": "Benchmark failed: <urlopen error [Errno -5] No address associated with hostname>"
+    },
+    {
+      "operation": "faster-whisper tiny explicit preparation",
+      "command": "/tmp/transcriptor-perf-venv/bin/python -B -m benchmarks.run prepare --backend faster-whisper --model tiny --download-dir benchmarks/.evaluation-work/faster-model --compute-type float32",
+      "exit_code": 2,
+      "error": "Benchmark failed: Got: ConnectError: [Errno -5] No address associated with hostname\nAn error happened while trying to locate the files on the Hub, and we cannot find the appropriate snapshot folder for the specified revision on the local disk. Please check your internet connection and try again."
+    },
+    {
+      "operation": "Hugging Face model endpoint HEAD request",
+      "url": "https://huggingface.co/Systran/faster-whisper-tiny/resolve/main/config.json",
+      "error": "URLError: <urlopen error [Errno -5] No address associated with hostname>"
+    },
+    {
+      "operation": "OpenAI Whisper model host HEAD request",
+      "url": "https://openaipublic.azureedge.net/",
+      "error": "URLError: <urlopen error [Errno -5] No address associated with hostname>"
+    },
+    {
+      "operation": "Offline Whisper benchmark with missing tiny weights",
+      "command": "/tmp/transcriptor-perf-venv/bin/python -B -m benchmarks.run run --manifest benchmarks/.evaluation-work/corpus/manifest.json --backend whisper --model benchmarks/.evaluation-work/whisper-model/tiny.pt --output benchmarks/.evaluation-work/results --report benchmarks/.evaluation-work/report.json --mode both --language-mode both --threads 1 --repetitions 3",
+      "exit_code": 2,
+      "error": "Benchmark failed: Model must be available locally; run the explicit prepare command first: benchmarks/.evaluation-work/whisper-model/tiny.pt"
+    }
+  ],
+  "limitations": [
+    "faster-whisper 1.2.1 was installed in the parent-provisioned environment, but its tiny model snapshot could not be downloaded or located locally.",
+    "The advisory database check for pip faster-whisper 1.2.1 returned no known vulnerabilities.",
+    "Neither source host resolved. No alternative host or network workaround was used.",
+    "No model weights were available; no float32 or int8 comparative inference, quality, timing, or memory measurements were produced.",
+    "Index-paired timestamp boundary MAE is only a diagnostic; different backend segment granularities make it unsuitable as a validated alignment or acceptance criterion."
+  ],
+  "benchmark_results": null
+}
