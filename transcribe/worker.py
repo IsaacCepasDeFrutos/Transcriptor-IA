@@ -2,13 +2,15 @@
 import threading
 import sys
 import io
+import math
 from pathlib import Path
 import whisper
 from pydub import AudioSegment
 from transcribe.whisper_local import transcribe_file, transcribe_with_model
 from transcribe.media import validate_audio_file, validation_is_current
 import time
-from transcribe.job import TranscriptionJob
+from transcribe.job import JobStatus, TranscriptionJob
+from transcribe.model_manager import QueueModelManager
 from transcribe.settings import OutputFormat, TranscriptStyle
 from ui.event_bus import EventBus, EventType
 import logging
@@ -61,7 +63,7 @@ def generate_segments_by_duration(file_path, segment_duration_seconds=60, durati
 
 
 class TranscriptionWorker(threading.Thread):
-    def __init__(self, job: TranscriptionJob, event_bus: EventBus):
+    def __init__(self, job: TranscriptionJob, event_bus: EventBus, model_manager=None):
         super().__init__()
         self.job = job
         self.event_bus = event_bus
@@ -69,6 +71,8 @@ class TranscriptionWorker(threading.Thread):
         self._pause_event = threading.Event()
         self._pause_event.set()  # set = corriendo, clear = pausado
         self.worker_id = id(self)  # ID único para este worker
+        self._owns_model_manager = model_manager is None
+        self.model_manager = model_manager if model_manager is not None else QueueModelManager()
 
     def cancel(self):
         """Solicita la cancelación de esta tarea."""
@@ -132,6 +136,7 @@ class TranscriptionWorker(threading.Thread):
         return not self.is_cancelled()
 
     def run(self):
+        model = None
         job_start_time = time.time()
         logger.info(f"[Worker #{self.worker_id}] ─── INICIO ───────────────────────────────────")
         logger.info(f"[Worker #{self.worker_id}] Archivo  : {self.job.file_path}")
@@ -209,7 +214,9 @@ class TranscriptionWorker(threading.Thread):
             if _stderr_patched:
                 sys.stderr = io.StringIO()
             try:
-                model = whisper.load_model(self.job.model_name, device=self.job.device)
+                model = self.model_manager.get_model(
+                    self.job.model_name, self.job.device, whisper.load_model,
+                )
             finally:
                 if _stdout_patched:
                     sys.stdout = None
@@ -614,6 +621,10 @@ class TranscriptionWorker(threading.Thread):
             self.event_bus.emit(EventType.LOG, f"❌ Error inesperado: {type(e).__name__}: {str(e)}")
             self.event_bus.emit(EventType.ERROR, error_msg)
             self.job.update_status(f"Error: {type(e).__name__}", 0.0, 0)
+        finally:
+            model = None
+            if self._owns_model_manager or self.is_cancelled() or self.job.status != JobStatus.DONE:
+                self.model_manager.release()
 
     def save_transcription(self, text: str, whisper_segments: list = None) -> Path:
         """Guarda la transcripción en el formato elegido"""
@@ -675,6 +686,7 @@ class TranscriptionWorker(threading.Thread):
 
     def _to_srt(self, text: str, whisper_segments: list = None) -> str:
         """Genera un archivo SRT con timestamps reales de Whisper"""
+        self._validate_timestamps(whisper_segments)
         if whisper_segments and len(whisper_segments) > 0:
             # Usar timestamps reales de Whisper
             srt_lines = []
@@ -684,18 +696,10 @@ class TranscriptionWorker(threading.Thread):
                 text_line = segment['text'].strip()
                 srt_lines.append(f"{idx}\n{start_time} --> {end_time}\n{text_line}\n")
             return "\n".join(srt_lines)
-        else:
-            # Fallback a timestamps ficticios si no hay segmentos
-            lines = text.split("\n")
-            srt_lines = []
-            for idx, line in enumerate(lines, 1):
-                start = idx - 1
-                end = idx
-                srt_lines.append(f"{idx}\n00:00:{start:02d},000 --> 00:00:{end:02d},000\n{line}\n")
-            return "\n".join(srt_lines)
 
     def _to_vtt(self, text: str, whisper_segments: list = None) -> str:
         """Genera un archivo VTT con timestamps reales de Whisper"""
+        self._validate_timestamps(whisper_segments)
         if whisper_segments and len(whisper_segments) > 0:
             # Usar timestamps reales de Whisper
             vtt_lines = ["WEBVTT\n"]
@@ -705,12 +709,23 @@ class TranscriptionWorker(threading.Thread):
                 text_line = segment['text'].strip()
                 vtt_lines.append(f"{start_time} --> {end_time}\n{text_line}\n")
             return "\n".join(vtt_lines)
-        else:
-            # Fallback a timestamps ficticios si no hay segmentos
-            lines = text.split("\n")
-            vtt_lines = ["WEBVTT\n"]
-            for idx, line in enumerate(lines):
-                start = idx
-                end = idx + 1
-                vtt_lines.append(f"00:00:{start:02d}.000 --> 00:00:{end:02d}.000\n{line}\n")
-            return "\n".join(vtt_lines)
+
+    @staticmethod
+    def _validate_timestamps(segments):
+        error = "No hay timestamps válidos de Whisper; selecciona TXT en lugar de SRT/VTT."
+        if not segments:
+            raise ValueError(error)
+        previous_start = 0.0
+        previous_end = 0.0
+        for segment in segments:
+            if not isinstance(segment, dict):
+                raise ValueError(error)
+            start, end = segment.get("start"), segment.get("end")
+            if (
+                any(isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not math.isfinite(value) for value in (start, end))
+                or start < previous_start or end < previous_end or end <= start
+            ):
+                raise ValueError(error)
+            previous_start = start
+            previous_end = end

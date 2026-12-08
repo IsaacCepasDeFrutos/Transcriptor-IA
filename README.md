@@ -229,6 +229,107 @@ pip install pyinstaller==6.17.0
 
 ---
 
+## Rendimiento y garantías de salida
+
+- Se ha retirado «Modo rápido»: no tenía una implementación real. Al abrir una
+  configuración antigua se conserva el resto de ajustes, se elimina esa opción y,
+  si estaba activa, se muestra un aviso en la interfaz.
+- Un fallo de inferencia se comunica como error; nunca se sustituye el modelo
+  elegido por `base` sin autorización.
+- SRT/VTT requieren segmentos con tiempos reales, finitos y ordenados. Si faltan,
+  se muestra un error: no se inventan subtítulos de un segundo. TXT sigue disponible.
+- Pausa y cancelación actúan en puntos de control, no interrumpen una llamada de
+  inferencia en curso. Segmentar permite más puntos de control, pero no garantiza
+  acelerar y puede perder contexto entre bloques.
+- La cola conserva un solo modelo compatible (motor, nombre, dispositivo,
+  precisión), sin caché global. Se libera al vaciar/cerrar la cola o cancelar/fallar
+  un trabajo; cambiar la clave obliga a cargar de nuevo. La configuración sigue
+  leyéndose al empezar cada trabajo. Objetivo verificable: una carga para dos
+  trabajos compatibles, no un porcentaje de aceleración garantizado.
+- Perfiles provisionales: **Rápido** = `tiny`, beam 1; **Equilibrado** = `small`,
+  beam 5; **Calidad** = `medium`, beam 5; todos con temperatura 0.
+  Rápido puede perder precisión; Calidad exige más memoria y no garantiza mejores
+  resultados. **Personalizado** conserva los controles avanzados. Ningún perfil
+  modifica idioma, formato, estilo ni segmentación. Los ajustes antiguos solo se
+  asignan a un perfil si modelo, beam y temperatura coinciden exactamente;
+  en otro caso pasan a Personalizado sin perder valores.
+
+### Benchmark local reproducible
+
+Desde la raíz del proyecto, con sus dependencias instaladas y FFmpeg disponible:
+
+```bash
+# Opcional: corpus sintético de prueba; requiere espeak-ng.
+python -m benchmarks.run build-synthetic --output /tmp/transcriptor-bench/corpus
+
+# Preparación explícita con red: descarga y carga se registran por separado.
+# No borra ni fuerza el enfriamiento de las cachés del usuario.
+python -m benchmarks.run prepare --backend whisper --model tiny \
+  --download-dir /tmp/transcriptor-bench/models/whisper \
+  --report /tmp/transcriptor-bench/prepare-whisper.json
+
+# Medición offline: solo acepta pesos locales existentes.
+python -m benchmarks.run run --backend whisper \
+  --model /tmp/transcriptor-bench/models/whisper/tiny.pt \
+  --manifest /tmp/transcriptor-bench/corpus/manifest.json \
+  --output /tmp/transcriptor-bench/transcripts/whisper \
+  --report /tmp/transcriptor-bench/whisper.json \
+  --repetitions 3 --mode both --language-mode both --threads 1 \
+  --beam-size 5 --temperature 0
+```
+
+El generador produce clips ES/EN de 20 y 120 segundos con voces alternadas,
+silencios y ruido determinista. Registra procedencia, licencia, versión de eSpeak,
+referencias y SHA-256. **Es una prueba sintética del procedimiento, no una
+validación de calidad con voz natural revisada por personas.** Para evaluar
+calidad real, sustituye el manifiesto por audios autorizados con referencias de
+texto, idioma y tiempos revisadas; `python -m benchmarks.run --help` describe
+el esquema. Nunca añadas grabaciones privadas al repositorio.
+
+El JSON conserva resultados por clip/repetición, hardware, versiones, hilos,
+parámetros, mediana, MAD y extremos. Separa carga, decodificación/preparación,
+inferencia y escritura; incluye RTF, memoria máxima disponible y controles de
+texto (WER/CER), idioma y tiempos. `cold` significa **proceso nuevo**, no caché
+de disco fría; `resident` conserva el modelo entre trabajos. Se comparan idioma
+explícito y autodetección; forzar un idioma no demuestra detección correcta.
+Los tiempos del benchmark no son los porcentajes ni las ETA estimadas de la UI.
+El arnés mide su propia cola/escritura, no el empaquetado ni todos los costes de
+la interfaz; estas comprobaciones siguen necesitando pruebas aparte.
+
+### Evaluación opcional de faster-whisper
+
+OpenAI Whisper sigue siendo el único backend de la aplicación. En un entorno
+de evaluación separado que tenga `faster-whisper`, prepara pesos equivalentes:
+
+```bash
+python -m benchmarks.run prepare --backend faster-whisper --model tiny \
+  --download-dir /tmp/transcriptor-bench/models/faster \
+  --report /tmp/transcriptor-bench/prepare-faster.json
+
+python -m benchmarks.run run --backend faster-whisper \
+  --model /tmp/transcriptor-bench/models/faster \
+  --manifest /tmp/transcriptor-bench/corpus/manifest.json \
+  --output /tmp/transcriptor-bench/transcripts/faster-float32 \
+  --report /tmp/transcriptor-bench/faster-float32.json \
+  --compute-type float32 --repetitions 3 --mode both --language-mode both \
+  --threads 1 --beam-size 5 --temperature 0
+```
+
+Repite el último comando con `--compute-type int8` y rutas de salida/informe
+distintas. Usa el mismo manifiesto, modelo equivalente, hilos y parámetros para
+ambos motores; el generador de segmentos de faster-whisper se consume dentro
+del intervalo de inferencia. No mezcles la comparación base con VAD o batching.
+Las descargas y dependencias nativas no forman parte del funcionamiento offline
+posterior ni se añaden al instalador de la aplicación por esta evaluación.
+
+Los umbrales del comentario de la issue son **propuestos**, no resultados:
+al menos 20 % de mejora de mediana CPU, aumento de WER agregada no superior a
+2 puntos porcentuales, sin idiomas incorrectos y con tolerancia temporal acordada.
+Revisa también cada clip, los casos sin correspondencia temporal, RAM y tamaño
+del entorno/modelo. Una media no debe ocultar regresiones. No se autoriza un
+cambio de backend ni se consideran definitivos los presets sin esas mediciones;
+CUDA y el ejecutable multiplataforma requieren validación separada.
+
 ## 🔗 Enlaces Útiles
 
 - **Manual de Usuario**: [LEEME.md](LEEME.md) - Documentación para usuarios finales

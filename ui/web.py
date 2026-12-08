@@ -18,7 +18,8 @@ import uuid
 
 from transcribe.job import TranscriptionJob, JobStatus
 from transcribe.media import validate_audio_file
-from transcribe.settings import OutputFormat, TranscriptStyle, TranscriptionSettings
+from transcribe.model_manager import QueueModelManager
+from transcribe.settings import PRESETS, OutputFormat, TranscriptStyle, TranscriptionSettings
 from ui.event_bus import EventBus, EventType
 
 logger = logging.getLogger(__name__)
@@ -38,9 +39,10 @@ ALLOWED_EXTENSIONS = {
 }
 DEFAULT_SETTINGS = {
     "model": "small", "format": "TXT", "style": "PLAIN",
-    "fast_mode": False, "segment_videos": False, "language": "auto",
+    "segment_videos": False, "language": "auto",
     "temperature": 0.0, "beam_size": 5,
 }
+FAST_MODE_NOTICE = "Se ha retirado «Modo rápido»: no aplicaba una optimización real. Tus demás ajustes se conservan."
 
 
 class ClientLeaseRegistry:
@@ -141,6 +143,15 @@ def _validate_settings(raw):
         raise ValueError("La configuración debe ser un objeto JSON.")
     settings = dict(DEFAULT_SETTINGS)
     settings.update(raw)
+    preset = raw.get("preset")
+    if preset is not None:
+        if not isinstance(preset, str) or preset not in {*PRESETS, "custom"}:
+            raise ValueError("Preset no válido.")
+        if preset in PRESETS:
+            if any(key in raw and raw[key] != value for key, value in PRESETS[preset].items()):
+                preset = "custom"
+            else:
+                settings.update(PRESETS[preset])
     if not isinstance(settings["model"], str) or settings["model"] not in {"tiny", "base", "small", "medium", "large"}:
         raise ValueError("Modelo no válido.")
     if not isinstance(settings["format"], str) or settings["format"] not in {item.name for item in OutputFormat}:
@@ -155,9 +166,16 @@ def _validate_settings(raw):
     beam = settings["beam_size"]
     if isinstance(beam, bool) or not isinstance(beam, int) or not 1 <= beam <= 10:
         raise ValueError("Beam size debe estar entre 1 y 10.")
-    for key in ("fast_mode", "segment_videos"):
+    for key in ("segment_videos",):
         if not isinstance(settings[key], bool):
             raise ValueError(f"{key} debe ser booleano.")
+    if "fast_mode" in settings and not isinstance(settings["fast_mode"], bool):
+        raise ValueError("fast_mode debe ser booleano.")
+    settings.pop("fast_mode", None)
+    if preset is None:
+        preset = next((name for name, options in PRESETS.items()
+                       if all(settings[key] == value for key, value in options.items())), "custom")
+    settings["preset"] = preset
     return settings
 
 
@@ -172,11 +190,20 @@ class TranscriptionService:
         self.config_path = self.data_dir / "user_config.json"
         defaults = dict(DEFAULT_SETTINGS, model=default_model)
         self.settings = defaults
+        self.warnings = []
+        migrate_fast_mode = False
         try:
             if self.config_path.exists():
-                self.settings = _validate_settings(dict(defaults, **json.loads(self.config_path.read_text(encoding="utf-8"))))
+                saved = json.loads(self.config_path.read_text(encoding="utf-8"))
+                if not isinstance(saved, dict):
+                    raise ValueError("La configuración debe ser un objeto JSON.")
+                migrate_fast_mode = "fast_mode" in saved
+                if saved.get("fast_mode"):
+                    self.warnings.append(FAST_MODE_NOTICE)
+                self.settings = _validate_settings(dict(defaults, **saved))
         except (OSError, ValueError, TypeError, json.JSONDecodeError):
             logger.warning("No se pudo leer la configuración web; se usarán los valores predeterminados.")
+        self.settings = _validate_settings(self.settings)
         self.device = device
         self.worker_factory = worker_factory
         self.media_validator = media_validator or validate_audio_file
@@ -188,6 +215,9 @@ class TranscriptionService:
         self._dispatcher = None
         self._events = EventBus()
         self._stopping = False
+        self._models = QueueModelManager()
+        if migrate_fast_mode:
+            self.set_settings(self.settings)
 
     def add_stream(self, filename, stream, length, relative_path=None):
         safe_path = _safe_relative_filename(relative_path if relative_path is not None else filename)
@@ -255,6 +285,8 @@ class TranscriptionService:
             raise
         with self._lock:
             self.settings = settings
+            if raw.get("fast_mode") and FAST_MODE_NOTICE not in self.warnings:
+                self.warnings.append(FAST_MODE_NOTICE)
         return settings
 
     def start_queue(self):
@@ -272,6 +304,8 @@ class TranscriptionService:
                 while self._pending and self._jobs[self._pending[0]]["status"] != "queued":
                     self._pending.popleft()
                 if self._stopping or not self._pending:
+                    self._models.release()
+                    self._dispatcher = None
                     return
                 job_id = self._pending.popleft()
                 record = self._jobs[job_id]
@@ -281,6 +315,7 @@ class TranscriptionService:
             try:
                 self._run_record(record)
             except Exception as exc:
+                self._models.release()
                 logger.exception("Error al procesar trabajo web %s", job_id)
                 with self._lock:
                     record["status"] = "error"
@@ -297,21 +332,14 @@ class TranscriptionService:
         if self.worker_factory:
             return self.worker_factory(job, self._events)
         from transcribe.worker import TranscriptionWorker
-        return TranscriptionWorker(job, self._events)
+        return TranscriptionWorker(job, self._events, model_manager=self._models)
 
     def _run_record(self, record):
         with self._lock:
             settings = dict(self.settings)
         language = settings["language"] if settings["language"] != "auto" else None
-        segments = [None]
-        if not settings["segment_videos"] and settings["fast_mode"]:
-            try:
-                from transcribe.audio_splitter import split_audio
-                segments = split_audio(record["path"])
-            except (ImportError, OSError, ValueError):
-                segments = [None]
         job = TranscriptionJob(
-            str(record["path"]), settings["model"], self.device, segments,
+            str(record["path"]), settings["model"], self.device, [None],
             validation=record["validation"],
         )
         if settings["segment_videos"]:
@@ -342,6 +370,8 @@ class TranscriptionService:
                     record["status"] = "error"
                     record["error"] = job.error or "El worker terminó sin completar la transcripción."
                     record["message"] = "Error"
+            if record["status"] in {"error", "cancelled"}:
+                self._models.release()
 
     def _consume_events(self, record):
         while True:
@@ -449,7 +479,8 @@ class TranscriptionService:
                     "output_name": record["output"].name if record["output"] else None,
                     "error": record["error"], "logs": list(record["logs"]),
                 })
-            return {"jobs": jobs, "settings": dict(self.settings), "active_id": self._active_id}
+            return {"jobs": jobs, "settings": dict(self.settings), "active_id": self._active_id,
+                    "warnings": list(self.warnings)}
 
     def output_path(self, job_id):
         with self._lock:
@@ -479,6 +510,7 @@ class TranscriptionService:
             dispatcher = self._dispatcher
         if dispatcher and dispatcher.is_alive() and dispatcher is not threading.current_thread():
             dispatcher.join()
+        self._models.release()
         with self._lock:
             staging_paths = [record["staging"] for record in self._jobs.values()]
         for staging in staging_paths:

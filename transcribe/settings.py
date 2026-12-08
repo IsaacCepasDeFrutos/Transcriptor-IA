@@ -1,6 +1,12 @@
 # transcribe/settings.py
 from enum import Enum, auto
 
+PRESETS = {
+    "fast": {"model": "tiny", "beam_size": 1, "temperature": 0.0},
+    "balanced": {"model": "small", "beam_size": 5, "temperature": 0.0},
+    "quality": {"model": "medium", "beam_size": 5, "temperature": 0.0},
+}
+
 class OutputFormat(Enum):
     TXT = auto()
     SRT = auto()

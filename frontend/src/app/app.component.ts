@@ -12,13 +12,13 @@ import {
 } from './transcription-api.service';
 
 const DEFAULT_SETTINGS: TranscriptionSettings = {
+  preset: 'balanced',
   model: 'small',
   format: 'TXT',
   style: 'PLAIN',
   language: 'auto',
   temperature: 0,
   beam_size: 5,
-  fast_mode: false,
   segment_videos: false,
 };
 
@@ -39,6 +39,16 @@ const MEDIA_EXTENSIONS = new Set([
   templateUrl: './app.component.html',
 })
 export class AppComponent implements OnInit, OnDestroy {
+  applyPreset(): void {
+    const presets: Record<string, { model: string; beam_size: number; temperature: number }> = {
+      fast: { model: 'tiny', beam_size: 1, temperature: 0 },
+      balanced: { model: 'small', beam_size: 5, temperature: 0 },
+      quality: { model: 'medium', beam_size: 5, temperature: 0 },
+    };
+    const options = presets[this.settings.preset];
+    if (options) Object.assign(this.settings, options);
+  }
+
   private readonly api = inject(TranscriptionApiService);
   private pollSubscription?: Subscription;
   private heartbeatSubscription?: Subscription;
