@@ -1,17 +1,65 @@
 <div class="page">
-  <header class="topbar">
-    <div>
-      <h1>Transcriptor IA</h1>
-      <p>Transcripción local: los archivos se procesan en este equipo y no se envían a servicios externos.</p>
+  <aside class="sidebar" aria-label="Navegación principal">
+    <a class="brand" href="#transcribir">
+      <span class="brand-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <path d="M4 10v4M8 6v12M12 3v18M16 7v10M20 10v4"/>
+        </svg>
+      </span>
+      <span>Transcriptor IA</span>
+    </a>
+    <span class="sidebar-caption">TU ESPACIO LOCAL</span>
+    <nav class="navigation" aria-label="Secciones">
+      <a class="nav-primary" href="#transcribir"><span aria-hidden="true">↗</span> Transcribir</a>
+      <a href="#cola"><span aria-hidden="true">☰</span> Cola de trabajos <span class="nav-count">{{ state.jobs.length }}</span></a>
+      <a href="#configuracion"><span aria-hidden="true">⚙</span> Preferencias</a>
+    </nav>
+    <div class="sidebar-help">
+      <strong>¿Necesitas ayuda?</strong>
+      <p>Consulta los formatos y ajustes en cada sección.</p>
+      <a class="button secondary" href="#configuracion">Ver ajustes</a>
     </div>
-    <button class="danger" type="button" [disabled]="shuttingDown" (click)="closeApplication()">
-      Cerrar aplicación
-    </button>
-  </header>
+  </aside>
 
-  <main>
-    <section class="card">
-      <h2>Añadir archivos multimedia</h2>
+  <div class="workspace">
+    <header class="topbar">
+      <span>Espacio de trabajo</span>
+      <div class="topbar-actions">
+        <span class="connection" [class.connecting]="connectionState === 'connecting'" [class.disconnected]="connectionState === 'disconnected'" role="status">
+          <span class="connection-dot" aria-hidden="true"></span>
+          {{ connectionState === 'connected' ? 'Conectado a esta app local' : connectionState === 'disconnected' ? 'Servicio local desconectado' : 'Conectando al servicio local' }}
+        </span>
+        <button class="close-button" type="button" [disabled]="shuttingDown" (click)="closeApplication()">Cerrar aplicación</button>
+      </div>
+    </header>
+
+    <main id="transcribir">
+      <div class="intro">
+        <div>
+          <h1>Transcribe sin ceder privacidad</h1>
+          <p>Añade tus medios, define el resultado y sigue cada trabajo desde aquí.</p>
+        </div>
+        <span class="engine-label">Whisper · motor local</span>
+      </div>
+
+    <div class="primary-column">
+    <section class="card media-card" aria-labelledby="media-title">
+      <div class="section-header media-header">
+        <div>
+          <h2 id="media-title">Añade medios</h2>
+          <p class="muted">Puedes seleccionar varios archivos o importar una carpeta.</p>
+        </div>
+        <div class="media-buttons">
+          <button type="button" [disabled]="uploading || shuttingDown" (click)="filesInput.click()">Seleccionar archivos</button>
+          <button
+            *ngIf="folderSelectionSupported"
+            class="secondary"
+            type="button"
+            [disabled]="uploading || shuttingDown"
+            (click)="folderInput.click()"
+          >Añadir carpeta</button>
+        </div>
+      </div>
       <div
         class="dropzone"
         [class.dragging]="draggingFiles"
@@ -19,23 +67,24 @@
         (dragleave)="onDragLeave($event)"
         (drop)="onDrop($event)"
       >
-        <label for="files">Selecciona o arrastra archivos de audio y vídeo</label>
+        <span class="upload-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 16V4m-4 4 4-4 4 4M4 17v3h16v-3"/>
+          </svg>
+        </span>
+        <div class="dropzone-content">
+        <label for="files">Arrastra aquí audio o vídeo</label>
+        <p class="muted">La carga y validación se realizan archivo por archivo.</p>
         <input
           #filesInput
           id="files"
+          class="visually-hidden"
           type="file"
           multiple
           accept=".wav,.mp3,.m4a,.aac,.flac,.ogg,.opus,.wma,.aiff,.aif,.amr,.ac3,.mka,.mpa,.mp2,.caf,.mp4,.m4v,.mov,.mkv,.avi,.wmv,.flv,.webm,.mpeg,.mpg,.3gp,.3g2,.ts,.m2ts,.mts"
           [disabled]="uploading || shuttingDown"
           (change)="onFileSelection($event)"
         >
-        <button
-          *ngIf="folderSelectionSupported"
-          class="secondary"
-          type="button"
-          [disabled]="uploading || shuttingDown"
-          (click)="folderInput.click()"
-        >Añadir carpeta</button>
         <input
           #folderInput
           class="visually-hidden"
@@ -48,7 +97,7 @@
           [disabled]="uploading || shuttingDown"
           (change)="onFolderSelection($event)"
         >
-        <p class="muted">Puedes añadir varios archivos. Las cargas se guardan temporalmente en este equipo.</p>
+        <p class="muted dropzone-note">Las cargas se guardan temporalmente en este equipo.</p>
         <p *ngIf="!folderSelectionSupported" class="muted">
           Este navegador no permite seleccionar carpetas; puedes arrastrar sus archivos o seleccionarlos individualmente.
         </p>
@@ -59,6 +108,7 @@
         <p *ngIf="skippedFileExamples.length" class="muted">
           Ejemplos omitidos: {{ skippedFileExamples.join(', ') }}
         </p>
+        </div>
       </div>
       <div class="actions">
         <button type="button" [disabled]="uploading || shuttingDown" (click)="addFiles()">Añadir a la cola</button>
@@ -81,8 +131,42 @@
       <p *ngIf="notice" class="notice" [class.error]="noticeIsError" role="status">{{ notice }}</p>
     </section>
 
-    <section class="card">
-      <h2>Configuración de transcripción</h2>
+    <section id="cola" class="card queue-card" aria-labelledby="queue-title">
+      <div class="section-header queue-header">
+        <div>
+          <h2 id="queue-title">Cola de transcripción</h2>
+          <p class="muted">{{ state.jobs.length }} trabajo(s) · uno a la vez</p>
+        </div>
+        <span class="queue-label">Procesamiento secuencial</span>
+      </div>
+      <p *ngIf="!state.jobs.length" class="empty-queue">Aún no hay archivos en la cola.</p>
+      <article *ngFor="let job of state.jobs" class="job">
+        <div class="job-heading">
+          <span class="job-identity"><span class="job-icon" aria-hidden="true">♫</span><span class="job-name">{{ job.name }}</span></span>
+          <span class="badge" [ngClass]="job.status">{{ job.message || job.status }}</span>
+        </div>
+        <progress [value]="job.progress" max="1" [attr.aria-label]="'Progreso de ' + job.name"></progress>
+        <div class="job-meta">
+          <span>{{ job.progress * 100 | number:'1.0-0' }}%</span>
+          <span *ngIf="job.error" class="error">{{ job.error }}</span>
+        </div>
+        <div class="actions job-actions">
+          <button *ngIf="job.status === 'running'" type="button" class="secondary" (click)="jobAction(job, 'pause')">Pausar</button>
+          <button *ngIf="job.status === 'paused'" type="button" class="secondary" (click)="jobAction(job, 'resume')">Reanudar</button>
+          <button *ngIf="isActive(job)" type="button" class="danger" (click)="jobAction(job, 'cancel')">
+            {{ job.status === 'queued' ? 'Quitar' : 'Cancelar' }}
+          </button>
+          <a *ngIf="job.output_name" class="button" [href]="'/api/jobs/' + job.id + '/output'" [download]="job.output_name">
+            Descargar {{ job.output_name }}
+          </a>
+        </div>
+        <pre *ngIf="job.logs.length" class="logs">{{ job.logs.slice(-4).join('\n') }}</pre>
+      </article>
+    </section>
+    </div>
+
+    <section id="configuracion" class="card configuration-card" aria-labelledby="settings-title">
+      <h2 id="settings-title">Configuración</h2>
       <div class="settings">
         <div class="setting">
           <div class="setting-heading">
@@ -101,23 +185,32 @@
             <app-info-tip
               topic="el formato de salida"
               explanation="TXT es texto simple; SRT y VTT son subtítulos con marcas de tiempo; DOCX y ODT son documentos que puedes editar."
-            ><label infoTrigger for="format">Formato de salida</label></app-info-tip>
+            ><span infoTrigger>Formato de salida</span></app-info-tip>
           </div>
-          <select id="format" [(ngModel)]="settings.format">
-            <option value="TXT">TXT</option><option value="SRT">SRT</option><option value="VTT">VTT</option>
-            <option value="DOCX">DOCX</option><option value="ODT">ODT</option>
-          </select>
+          <div class="option-group format-options" role="radiogroup" aria-label="Formato de salida">
+            <label *ngFor="let format of ['TXT', 'SRT', 'VTT', 'DOCX', 'ODT']" class="option-button">
+              <input type="radio" name="format" [value]="format" [(ngModel)]="settings.format">
+              <span>{{ format }}</span>
+            </label>
+          </div>
         </div>
         <div class="setting">
           <div class="setting-heading">
             <app-info-tip
               topic="el estilo del texto"
               explanation="Elige entre recibir solo el texto o incluir marcas de tiempo para saber en qué momento se dijo cada frase."
-            ><label infoTrigger for="style">Estilo del texto</label></app-info-tip>
+            ><span infoTrigger>Estilo del texto</span></app-info-tip>
           </div>
-          <select id="style" [(ngModel)]="settings.style">
-            <option value="PLAIN">Texto corrido</option><option value="TIMESTAMPED">Con marcas de tiempo</option>
-          </select>
+          <div class="option-group style-options" role="radiogroup" aria-label="Estilo del texto">
+            <label class="option-button">
+              <input type="radio" name="style" value="PLAIN" [(ngModel)]="settings.style">
+              <span>Texto corrido</span>
+            </label>
+            <label class="option-button">
+              <input type="radio" name="style" value="TIMESTAMPED" [(ngModel)]="settings.style">
+              <span>Con marcas de tiempo</span>
+            </label>
+          </div>
         </div>
         <div class="setting">
           <div class="setting-heading"><label for="language">Idioma</label></div>
@@ -168,38 +261,13 @@
       </div>
     </section>
 
-    <section class="card">
-      <h2>Cola y estado</h2>
-      <p *ngIf="!state.jobs.length" class="muted">Aún no hay archivos en la cola.</p>
-      <article *ngFor="let job of state.jobs" class="job">
-        <div class="job-heading">
-          <span class="job-name">{{ job.name }}</span>
-          <span class="badge" [ngClass]="job.status">{{ job.message || job.status }}</span>
-        </div>
-        <progress [value]="job.progress" max="1" [attr.aria-label]="'Progreso de ' + job.name"></progress>
-        <div class="job-meta">
-          <span>{{ job.progress * 100 | number:'1.0-0' }}%</span>
-          <span *ngIf="job.error" class="error">{{ job.error }}</span>
-        </div>
-        <div class="actions job-actions">
-          <button *ngIf="job.status === 'running'" type="button" class="secondary" (click)="jobAction(job, 'pause')">Pausar</button>
-          <button *ngIf="job.status === 'paused'" type="button" class="secondary" (click)="jobAction(job, 'resume')">Reanudar</button>
-          <button *ngIf="isActive(job)" type="button" class="danger" (click)="jobAction(job, 'cancel')">
-            {{ job.status === 'queued' ? 'Quitar' : 'Cancelar' }}
-          </button>
-          <a *ngIf="job.output_name" class="button" [href]="'/api/jobs/' + job.id + '/output'" [download]="job.output_name">
-            Descargar {{ job.output_name }}
-          </a>
-        </div>
-        <pre *ngIf="job.logs.length" class="logs">{{ job.logs.slice(-4).join('\n') }}</pre>
-      </article>
-    </section>
-  </main>
-  <footer>
+    </main>
+    <footer>
     Servicio accesible únicamente desde este equipo
     <app-info-tip
       topic="127.0.0.1"
       explanation="Es la dirección de bucle local: significa que el servicio solo acepta conexiones desde este equipo, no desde otros equipos de la red."
     ><span infoTrigger>(127.0.0.1).</span></app-info-tip>
-  </footer>
+    </footer>
+  </div>
 </div>

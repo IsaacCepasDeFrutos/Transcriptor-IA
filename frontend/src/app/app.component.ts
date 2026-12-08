@@ -43,6 +43,7 @@ export class AppComponent implements OnInit, OnDestroy {
   private heartbeatSubscription?: Subscription;
   private refreshing = false;
   private initialized = false;
+  private connectionErrorMessage = '';
   private readonly clientId = this.getClientId();
   @ViewChild('filesInput') private filesInput?: ElementRef<HTMLInputElement>;
   @ViewChild('folderInput') private folderInput?: ElementRef<HTMLInputElement>;
@@ -62,6 +63,7 @@ export class AppComponent implements OnInit, OnDestroy {
   savingSettings = false;
   shuttingDown = false;
   draggingFiles = false;
+  connectionState: 'connecting' | 'connected' | 'disconnected' = 'connecting';
 
   ngOnInit(): void {
     void this.refresh();
@@ -223,6 +225,7 @@ export class AppComponent implements OnInit, OnDestroy {
       await firstValueFrom(this.api.shutdown());
       this.pollSubscription?.unsubscribe();
       this.heartbeatSubscription?.unsubscribe();
+      this.connectionState = 'disconnected';
       this.showNotice('Cierre solicitado. Se conservarán las transcripciones completadas; puedes cerrar esta pestaña.');
     } catch (error: unknown) {
       this.shuttingDown = false;
@@ -253,12 +256,19 @@ export class AppComponent implements OnInit, OnDestroy {
     this.refreshing = true;
     try {
       this.state = await firstValueFrom(this.api.getState());
+      this.connectionState = 'connected';
+      if (this.connectionErrorMessage && this.notice === this.connectionErrorMessage) {
+        this.showNotice('');
+      }
+      this.connectionErrorMessage = '';
       if (!this.initialized) {
         this.settings = { ...this.state.settings };
         this.initialized = true;
       }
     } catch (error: unknown) {
-      this.showNotice(this.errorMessage(error), true);
+      this.connectionState = 'disconnected';
+      this.connectionErrorMessage = this.errorMessage(error);
+      this.showNotice(this.connectionErrorMessage, true);
     } finally {
       this.refreshing = false;
     }
