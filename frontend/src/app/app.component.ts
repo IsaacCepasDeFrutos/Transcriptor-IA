@@ -25,6 +25,7 @@ const DEFAULT_SETTINGS: TranscriptionSettings = {
 const ACTIVE_STATUSES = new Set(['queued', 'running', 'paused', 'cancelling']);
 const CLIENT_HEARTBEAT_MS = 15_000;
 const CLIENT_ID_KEY = 'transcriptor-client-id';
+const THEME_COOKIE = 'transcriptor-ui-theme';
 const MEDIA_EXTENSIONS = new Set([
   'wav', 'mp3', 'm4a', 'aac', 'flac', 'ogg', 'opus', 'wma', 'aiff', 'aif', 'amr', 'ac3',
   'mka', 'mpa', 'mp2', 'caf', 'mp4', 'm4v', 'mov', 'mkv', 'avi', 'wmv', 'flv', 'webm',
@@ -63,9 +64,12 @@ export class AppComponent implements OnInit, OnDestroy {
   savingSettings = false;
   shuttingDown = false;
   draggingFiles = false;
+  darkMode = false;
   connectionState: 'connecting' | 'connected' | 'disconnected' = 'connecting';
 
   ngOnInit(): void {
+    this.darkMode = this.readThemeCookie() === 'dark';
+    this.applyTheme();
     void this.refresh();
     this.pollSubscription = interval(1000).subscribe(() => void this.refresh());
     this.sendHeartbeat();
@@ -75,6 +79,42 @@ export class AppComponent implements OnInit, OnDestroy {
   ngOnDestroy(): void {
     this.pollSubscription?.unsubscribe();
     this.heartbeatSubscription?.unsubscribe();
+  }
+
+  onThemeChange(event: Event): void {
+    this.darkMode = (event.target as HTMLInputElement).checked;
+    this.applyTheme();
+    const theme = this.darkMode ? 'dark' : 'light';
+    try {
+      document.cookie = `${THEME_COOKIE}=${theme}; Max-Age=31536000; Path=/; SameSite=Strict`;
+      if (this.readThemeCookie() !== theme) {
+        this.showNotice('No se pudo guardar la preferencia de apariencia en este navegador.', true);
+      }
+    } catch (error: unknown) {
+      if (!(error instanceof DOMException) || error.name !== 'SecurityError') {
+        throw error;
+      }
+      this.showNotice('No se pudo guardar la preferencia de apariencia en este navegador.', true);
+    }
+  }
+
+  private applyTheme(): void {
+    document.documentElement.dataset['theme'] = this.darkMode ? 'dark' : 'light';
+  }
+
+  private readThemeCookie(): string | undefined {
+    try {
+      return document.cookie
+        .split('; ')
+        .find((cookie) => cookie.startsWith(`${THEME_COOKIE}=`))
+        ?.slice(THEME_COOKIE.length + 1);
+    } catch (error: unknown) {
+      if (!(error instanceof DOMException) || error.name !== 'SecurityError') {
+        throw error;
+      }
+      this.showNotice('No se pudo leer la preferencia de apariencia en este navegador.', true);
+      return undefined;
+    }
   }
 
   onFileSelection(event: Event): void {

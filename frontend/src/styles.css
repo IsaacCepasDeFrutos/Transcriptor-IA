@@ -69,6 +69,13 @@ button.danger { border-color: #e6d3d2; background: white; color: #b42318; }
   color: #74757c;
 }
 .topbar-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; }
+.theme-toggle { display: inline-flex; align-items: center; gap: 6px; color: #777980; cursor: pointer; }
+.theme-icon { width: 17px; height: 17px; flex: 0 0 auto; }
+.theme-track { display: block; width: 38px; height: 22px; padding: 3px; border-radius: 20px; background: #d3d5db; transition: background .2s; }
+.theme-thumb { display: block; width: 16px; height: 16px; border-radius: 50%; background: white; box-shadow: 0 1px 3px #0003; transition: transform .2s; }
+.theme-toggle input:checked + .theme-track { background: #4a90f5; }
+.theme-toggle input:checked + .theme-track .theme-thumb { transform: translateX(16px); }
+.theme-toggle input:focus-visible + .theme-track { outline: 3px solid #8fc2ff; outline-offset: 3px; }
 .connection { display: inline-flex; align-items: center; gap: 7px; padding: 7px 12px; border-radius: 20px; background: #e5f7ea; color: #36734b; font-size: .8rem; }
 .connection-dot { width: 7px; height: 7px; border-radius: 50%; background: #37c86b; }
 .connection.connecting { background: #f0f0f3; color: #606168; }
@@ -168,6 +175,72 @@ progress { width: 100%; height: 8px; margin: 12px 0 3px; accent-color: #0878ed; 
 footer { max-width: 1550px; margin: 0 auto; padding: 18px 30px 28px; color: #777980; font-size: .82rem; }
 .page footer app-info-tip { width: max-content; max-width: calc(100vw - 3rem); }
 
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  color: #edf1f8;
+  background: #10141d;
+  --tip-button-border: #6386ad;
+  --tip-button-background: #253751;
+  --tip-button-color: #d0e4ff;
+  --tip-border: #45566e;
+  --tip-background: #253041;
+  --tip-color: #e5ecf6;
+}
+[data-theme="dark"] .sidebar,
+[data-theme="dark"] .topbar,
+[data-theme="dark"] .navigation,
+[data-theme="dark"] .card { border-color: #343e4e; background: #1b2330; }
+[data-theme="dark"] .brand { color: #edf1f8; }
+[data-theme="dark"] .brand-icon { background: #384960; }
+[data-theme="dark"] .sidebar-caption,
+[data-theme="dark"] .sidebar-help p,
+[data-theme="dark"] .topbar,
+[data-theme="dark"] .theme-toggle,
+[data-theme="dark"] .intro p,
+[data-theme="dark"] .muted,
+[data-theme="dark"] .job-meta,
+[data-theme="dark"] .empty-queue,
+[data-theme="dark"] footer { color: #b0bdcf; }
+[data-theme="dark"] .sidebar-help,
+[data-theme="dark"] .queue-header,
+[data-theme="dark"] .job { border-color: #343e4e; }
+[data-theme="dark"] .navigation a { color: #c3cedc; }
+[data-theme="dark"] .navigation a:hover { background: #2a384b; }
+[data-theme="dark"] .navigation a.nav-primary { background: #213e63; color: #93c5ff; }
+[data-theme="dark"] .nav-count,
+[data-theme="dark"] .queue-label,
+[data-theme="dark"] .badge { background: #303b4b; color: #d1dbe8; }
+[data-theme="dark"] .engine-label { border-color: #3a4657; background: #253041; color: #c3cedc; }
+[data-theme="dark"] button.secondary,
+[data-theme="dark"] .button.secondary,
+[data-theme="dark"] button.close-button { border-color: #48566a; background: #253041; color: #a7d0ff; }
+[data-theme="dark"] button.danger { border-color: #8e5457; background: #38282e; color: #ffb1ab; }
+[data-theme="dark"] .dropzone { border-color: #526276; background: #202b3a; }
+[data-theme="dark"] .dropzone.dragging { border-color: #79b7ff; background: #253d5a; }
+[data-theme="dark"] .upload-icon,
+[data-theme="dark"] .job-icon { background: #253e5d; color: #8cc4ff; }
+[data-theme="dark"] .setting-heading label { color: #c3cedc; }
+[data-theme="dark"] .settings select,
+[data-theme="dark"] .settings input[type="number"],
+[data-theme="dark"] .option-button span { border-color: #48566a; background: #253041; color: #edf1f8; }
+[data-theme="dark"] .option-button input:checked + span { border-color: #398cf5; background: #176fd4; color: white; }
+[data-theme="dark"] .style-options,
+[data-theme="dark"] .checkbox-setting { background: #253041; }
+[data-theme="dark"] .style-options .option-button span { border-color: transparent; background: transparent; color: #c3cedc; }
+[data-theme="dark"] .style-options .option-button input:checked + span { border-color: #60738b; background: #3a4b60; color: white; }
+[data-theme="dark"] .notice { background: #253e5d; color: #c5e1ff; }
+[data-theme="dark"] .error { color: #ffb1ab; }
+[data-theme="dark"] .connection { background: #214336; color: #b0ebc0; }
+[data-theme="dark"] .connection.connecting { background: #303b4b; color: #d1dbe8; }
+[data-theme="dark"] .connection.disconnected,
+[data-theme="dark"] .badge.error,
+[data-theme="dark"] .badge.cancelled { background: #512e35; color: #ffb1ab; }
+[data-theme="dark"] .badge.running,
+[data-theme="dark"] .badge.paused,
+[data-theme="dark"] .badge.cancelling { background: #253e5d; color: #a7d0ff; }
+[data-theme="dark"] .badge.done { background: #214336; color: #b0ebc0; }
+[data-theme="dark"] .logs { color: #b0bdcf; }
+
 @media (max-width: 900px) {
   .sidebar { flex-basis: 185px; }
   main { grid-template-columns: minmax(0, 1fr) minmax(250px, .75fr); padding: 24px 20px 0; }
@@ -185,7 +258,7 @@ footer { max-width: 1550px; margin: 0 auto; padding: 18px 30px 28px; color: #777
   .nav-count { margin-left: 0; }
   .topbar { min-height: 0; padding: 8px 16px; }
   .topbar > span { display: none; }
-  .topbar-actions { width: 100%; justify-content: space-between; }
+  .topbar-actions { width: 100%; justify-content: flex-start; }
   main { grid-template-areas: "intro" "media" "settings" "queue"; grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 20px 14px 0; }
   .primary-column { display: contents; }
   .media-card { grid-area: media; }

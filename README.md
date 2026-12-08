@@ -117,7 +117,7 @@ En Unix, `build_ffmpeg.sh` requiere un compilador C, `make`, `curl`, `tar`, `xz`
 
 Windows se distribuye como ZIP con `TranscriptorIA.exe`, macOS como `.app` en ZIP y Linux como paquetes Debian/RPM o con receta Arch. El paquete Linux se construye en Ubuntu 22.04 y requiere una distribución x86_64 con glibc 2.35 o posterior. No se incluyen certificados de firma ni notarización: Windows SmartScreen puede advertir y macOS Gatekeeper puede requerir autorización manual.
 
-La aplicación inicia el backend local y abre Angular en el navegador predeterminado. **Cerrar aplicación** detiene el servicio y cancela el trabajo activo de forma segura. Al cerrar la última pestaña con la X, el backend se detiene cuando expira el heartbeat, normalmente en unos 6 minutos. Una suspensión excepcionalmente larga del navegador puede retrasar o provocar esa detección.
+La aplicación inicia el backend local y abre Angular en el navegador predeterminado. El selector de sol y luna cambia entre modo claro y oscuro; la preferencia se guarda en el navegador. **Cerrar aplicación** detiene el servicio y cancela el trabajo activo de forma segura. Al cerrar la última pestaña con la X, el backend se detiene cuando expira el heartbeat, normalmente en unos 6 minutos. Una suspensión excepcionalmente larga del navegador puede retrasar o provocar esa detección.
 
 ### Compilación heredada de Windows
 
