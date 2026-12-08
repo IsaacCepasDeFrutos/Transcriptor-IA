@@ -71,6 +71,8 @@ FFmpeg (conversión de audio/video)
 .\install.ps1
 ```
 
+En Windows, el instalador comprueba el entorno virtual y repara los archivos necesarios si está incompleto, sin vaciar su carpeta.
+
 ### Opciones Avanzadas
 
 ### Opciones Avanzadas
@@ -82,7 +84,7 @@ FFmpeg (conversión de audio/video)
 python main.py
 ```
 
-Antes de ejecutar desde el código fuente, instala Node.js compatible (20.19+, 22.12+ o 24+) y compila el frontend:
+Antes de ejecutar desde el código fuente, instala una versión compatible con Angular 20 (Node.js 20.19+, 22.12+ o 24.x) y compila el frontend:
 
 ```powershell
 cd frontend
@@ -91,7 +93,7 @@ npm run build
 cd ..
 ```
 
-Los instaladores compilan la interfaz si hace falta; las aplicaciones empaquetadas no requieren Node.js. El lanzador espera a que el servicio esté listo y abre Angular en el navegador predeterminado. Usa **Cerrar aplicación** para detener el servicio y cancelar de forma segura cualquier trabajo activo. El servidor escucha únicamente en `127.0.0.1`; los archivos se procesan en este equipo, se transfieren por bloques y las cargas temporales se eliminan al finalizar. Las transcripciones quedan en la carpeta de datos de Transcriptor IA.
+Los instaladores compilan la interfaz si hace falta; las aplicaciones empaquetadas no requieren Node.js. En Windows, si falta Node.js/npm o la versión no cumple los requisitos del proyecto, el instalador descarga Node.js 26.14.0 desde nodejs.org, verifica su SHA-256 y lo usa temporalmente sin modificar la instalación del sistema. Esto requiere conexión a Internet; Angular 20 no soporta oficialmente Node.js 26. El lanzador espera a que el servicio esté listo y abre Angular en el navegador predeterminado. Usa **Cerrar aplicación** para detener el servicio y cancelar de forma segura cualquier trabajo activo. El servidor escucha únicamente en `127.0.0.1`; los archivos se procesan en este equipo, se transfieren por bloques y las cargas temporales se eliminan al finalizar. Las transcripciones quedan en la carpeta de datos de Transcriptor IA.
 
 La aplicación analiza la duración y la pista de audio con `ffprobe`, sin decodificar el archivo completo al añadirlo. Si ejecutas desde código fuente, instala FFmpeg con `ffprobe`; las nuevas compilaciones nativas incluyen ambos. Los errores que solo aparecen al decodificar el contenido se notifican durante la transcripción.
 

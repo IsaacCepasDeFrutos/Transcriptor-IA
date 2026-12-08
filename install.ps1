@@ -210,62 +210,56 @@ function Initialize-PythonEnvironment {
 # FUNCIONES DE ENTORNO VIRTUAL
 # --------------------------------------------------
 
-function Remove-VirtualEnvironment {
-    param([string]$VenvPath = ".\venv")
-    
-    if (Test-Path $VenvPath) {
-        Write-Log "Eliminando entorno virtual existente..."
-        try {
-            # Desactivar si esta activo
-            if ($env:VIRTUAL_ENV) {
-                deactivate 2>$null
-            }
-            Remove-Item -Path $VenvPath -Recurse -Force -ErrorAction Stop
-            Start-Sleep -Seconds 2
-            Write-Log "Entorno virtual eliminado" -Level SUCCESS
-        } catch {
-            Write-Log "Error al eliminar entorno virtual: $($_.Exception.Message)" -Level ERROR
-            # Intentar con cmd
-            cmd /c "rmdir /s /q `"$VenvPath`"" 2>$null
-            Start-Sleep -Seconds 2
-        }
+function Test-VirtualEnvironment {
+    param([string]$VenvPath)
+
+    $pythonExe = Join-Path $VenvPath "Scripts\python.exe"
+    if (-not (Test-Path $pythonExe -PathType Leaf) -or
+        -not (Test-Path (Join-Path $VenvPath "Scripts\Activate.ps1") -PathType Leaf) -or
+        -not (Test-Path (Join-Path $VenvPath "pyvenv.cfg") -PathType Leaf)) {
+        return $false
+    }
+
+    try {
+        $resolvedPath = (Resolve-Path $VenvPath).Path
+        & $pythonExe -c "import os, sys; sys.exit(0 if os.path.normcase(os.path.realpath(sys.prefix)) == os.path.normcase(os.path.realpath(sys.argv[1])) and sys.prefix != sys.base_prefix else 1)" $resolvedPath 2>$null
+        if ($LASTEXITCODE -ne 0) { return $false }
+        & $pythonExe -m pip --version 2>$null | Out-Null
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
     }
 }
 
 function New-VirtualEnvironment {
     Write-Section "CREANDO ENTORNO VIRTUAL"
-    
+
     $venvPath = ".\venv"
-    
-    # Eliminar entorno corrupto si existe
     if (Test-Path $venvPath) {
-        Write-Log "Detectado entorno virtual existente"
-        
-        # Verificar si esta corrupto
-        $pythonExe = Join-Path $venvPath "Scripts\python.exe"
-        if (-not (Test-Path $pythonExe)) {
-            Write-Log "Entorno virtual corrupto. Eliminando..." -Level WARN
-            Remove-VirtualEnvironment -VenvPath $venvPath
-        } else {
+        if (-not (Test-Path $venvPath -PathType Container)) {
+            throw "No se puede crear el entorno virtual: $venvPath no es una carpeta."
+        }
+        if (Test-VirtualEnvironment -VenvPath $venvPath) {
             Write-Log "Reutilizando entorno virtual existente"
             return $venvPath
         }
+        Write-Log "Entorno virtual incompleto o no funcional. Reparando sin borrar su contenido..." -Level WARN
+    } else {
+        Write-Log "Creando nuevo entorno virtual..."
     }
-    
-    Write-Log "Creando nuevo entorno virtual..."
+
     try {
-        python -m venv $venvPath --clear
-        Start-Sleep -Seconds 2
-        
-        if (-not (Test-Path "$venvPath\Scripts\python.exe")) {
-            throw "El entorno virtual no se creo correctamente"
+        python -m venv $venvPath
+        if ($LASTEXITCODE -ne 0) {
+            throw "La creacion o reparacion del entorno virtual fallo con codigo $LASTEXITCODE."
         }
-        
-        Write-Log "Entorno virtual creado correctamente" -Level SUCCESS
+        if (-not (Test-VirtualEnvironment -VenvPath $venvPath)) {
+            throw "El entorno virtual sigue incompleto o no funciona despues de su creacion o reparacion."
+        }
+        Write-Log "Entorno virtual configurado correctamente" -Level SUCCESS
         return $venvPath
-        
     } catch {
-        Write-Log "Error al crear entorno virtual: $($_.Exception.Message)" -Level ERROR
+        Write-Log "Error al configurar entorno virtual: $($_.Exception.Message)" -Level ERROR
         throw
     }
 }
@@ -1039,6 +1033,60 @@ function Show-Summary {
     Write-Host ""
 }
 
+function Test-NodeVersion {
+    param([string]$Version)
+
+    if ($Version -notmatch '^v(\d+)\.(\d+)\.(\d+)$') {
+        return $false
+    }
+    $major = [int]$matches[1]
+    $minor = [int]$matches[2]
+    return ($major -eq 20 -and $minor -ge 19) -or
+           ($major -eq 22 -and $minor -ge 12) -or
+           ($major -ge 24)
+}
+
+function Install-PortableNode {
+    param([string]$TempDir)
+
+    $architecture = $env:PROCESSOR_ARCHITECTURE
+    if ($env:PROCESSOR_ARCHITEW6432) {
+        $architecture = $env:PROCESSOR_ARCHITEW6432
+    }
+    switch ($architecture) {
+        "AMD64" {
+            $platform = "x64"
+            $expectedHash = "3a86e25cddbf8d669289f91130c59ba6b0d4a0f4726a5a1d85f26ea50806920c"
+        }
+        "ARM64" {
+            $platform = "arm64"
+            $expectedHash = "0ac064b041fe012ca8f95ee97f021f1d9538bb01b891d069a26a1874d1a17c20"
+        }
+        default { throw "Node.js 26.14.0 no esta disponible para la arquitectura Windows $architecture." }
+    }
+
+    $archiveName = "node-v26.14.0-win-$platform.zip"
+    $archivePath = Join-Path $TempDir $archiveName
+    $nodeDir = Join-Path $TempDir "node-v26.14.0-win-$platform"
+    $url = "https://nodejs.org/dist/v26.14.0/$archiveName"
+
+    Write-Log "Descargando Node.js 26.14.0 para uso temporal desde nodejs.org..." -Level INFO
+    Write-Log "Node.js 26 no esta oficialmente soportado por Angular 20." -Level WARN
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    Invoke-WithRetry -OperationName "Descarga de Node.js" -ScriptBlock {
+        Invoke-WebRequest -Uri $url -OutFile $archivePath -UseBasicParsing -TimeoutSec 300
+    }
+    if ((Get-FileHash -Path $archivePath -Algorithm SHA256).Hash -ne $expectedHash) {
+        throw "La verificacion SHA-256 de Node.js 26.14.0 fallo; no se usara el archivo descargado."
+    }
+    Expand-Archive -Path $archivePath -DestinationPath $TempDir
+    if (-not (Test-Path (Join-Path $nodeDir "node.exe")) -or
+        -not (Test-Path (Join-Path $nodeDir "npm.cmd"))) {
+        throw "La distribucion descargada de Node.js no contiene node.exe y npm.cmd."
+    }
+    return $nodeDir
+}
+
 function Build-Frontend {
     $frontendDir = Join-Path $PSScriptRoot "frontend"
     $outputIndex = Join-Path $PSScriptRoot "ui\web_dist\browser\index.html"
@@ -1059,20 +1107,44 @@ function Build-Frontend {
         Write-Log "Frontend Angular compilado y actualizado" -Level INFO
         return
     }
-    if (-not (Get-Command node -ErrorAction SilentlyContinue) -or
-        -not (Get-Command npm.cmd -ErrorAction SilentlyContinue)) {
-        throw "Se necesitan Node.js 20.19+ o 22.12+ y npm para compilar el frontend Angular."
-    }
-
-    Write-Log "Instalando dependencias y compilando el frontend Angular..." -Level INFO
-    Push-Location $frontendDir
+    $originalPath = $env:PATH
+    $tempDir = $null
     try {
-        npm.cmd ci --no-audit --no-fund
-        if ($LASTEXITCODE -ne 0) { throw "npm ci falló con código $LASTEXITCODE." }
-        npm.cmd run build
-        if ($LASTEXITCODE -ne 0) { throw "El build Angular falló con código $LASTEXITCODE." }
+        $node = Get-Command node.exe -ErrorAction SilentlyContinue
+        $npm = Get-Command npm.cmd -ErrorAction SilentlyContinue
+        $nodeVersion = $null
+        if ($node -and $npm) {
+            $nodeVersion = & $node.Source --version
+            if ($LASTEXITCODE -ne 0) {
+                Write-Log "No se pudo determinar la version de Node.js existente." -Level WARN
+                $nodeVersion = $null
+            }
+        }
+        if (-not (Test-NodeVersion -Version $nodeVersion)) {
+            Write-Log "Node.js o npm no estan disponibles en una version compatible; se usara Node.js 26.14.0." -Level WARN
+            $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("transcriptor-node-" + [guid]::NewGuid().ToString("N"))
+            New-Item -ItemType Directory -Path $tempDir -ErrorAction Stop | Out-Null
+            $nodeDir = Install-PortableNode -TempDir $tempDir
+            $env:PATH = "$nodeDir;$originalPath"
+        } elseif ($nodeVersion -match '^v(2[5-9]|[3-9]\d|\d{3,})\.') {
+            Write-Log "Node.js $nodeVersion no esta oficialmente soportado por Angular 20." -Level WARN
+        }
+
+        Write-Log "Instalando dependencias y compilando el frontend Angular..." -Level INFO
+        Push-Location $frontendDir
+        try {
+            npm.cmd ci --no-audit --no-fund
+            if ($LASTEXITCODE -ne 0) { throw "npm ci falló con código $LASTEXITCODE." }
+            npm.cmd run build
+            if ($LASTEXITCODE -ne 0) { throw "El build Angular falló con código $LASTEXITCODE." }
+        } finally {
+            Pop-Location
+        }
     } finally {
-        Pop-Location
+        $env:PATH = $originalPath
+        if ($tempDir -and (Test-Path $tempDir)) {
+            Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction Stop
+        }
     }
     if (-not (Test-Path $outputIndex)) {
         throw "El build Angular no generó $outputIndex."
