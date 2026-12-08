@@ -12,6 +12,7 @@ def normalize_text(text: str) -> str:
     chars = [
         " " if unicodedata.category(char).startswith("P") else char
         for char in text.casefold()
+        if char not in ("'", "’", "‘")
     ]
     return " ".join("".join(chars).split())
 

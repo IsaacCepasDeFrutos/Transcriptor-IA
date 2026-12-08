@@ -299,6 +299,7 @@ def _cold_worker(payload: Dict[str, Any], result_queue: Any) -> None:
             payload["compute_type"],
         )
         load_seconds = time.perf_counter() - load_started
+        queued_at = time.perf_counter()
         result = run_clip(
             payload["backend"],
             loaded,
@@ -309,7 +310,7 @@ def _cold_worker(payload: Dict[str, Any], result_queue: Any) -> None:
             payload["compute_type"],
             payload["execution_mode"],
             payload["language_mode"],
-            payload["queued_at"],
+            queued_at,
         )
         result["model_load_seconds"] = load_seconds
         result_queue.put({"result": result})
@@ -321,8 +322,6 @@ def _run_cold(payload: Dict[str, Any]) -> Dict[str, Any]:
     context = multiprocessing.get_context("spawn")
     result_queue = context.Queue()
     process = context.Process(target=_cold_worker, args=(payload, result_queue))
-    queued_at = time.perf_counter()
-    payload["queued_at"] = queued_at
     process_started = time.perf_counter()
     process.start()
     response = None
@@ -431,6 +430,14 @@ def run_benchmark(
             "language_mode": selected_language_mode,
             "language_forced": selected_language_mode == "explicit",
             "model_load_seconds": None,
+            "model_load_timing_policy": (
+                "Includes backend imports, thread initialization, model construction and weight loading; "
+                "not a pure weight-load measurement."
+            ),
+            "queue_wait_timing_policy": (
+                "Time from immediately before run_clip to its start, after model loading; "
+                "not a backlog or process-start measurement."
+            ),
             "peak_memory": None,
             "process_policy": (
                 "spawn a fresh process and load model for every clip repetition"

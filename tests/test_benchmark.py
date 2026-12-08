@@ -16,6 +16,10 @@ from benchmarks.synthetic import build_synthetic_corpus
 class BenchmarkMetricsTests(unittest.TestCase):
     def test_normalization_and_rates(self):
         self.assertEqual(run.normalize_text("¡HOLA, mundo!"), "hola mundo")
+        self.assertEqual(run.normalize_text("Can't can’t CAN‘T"), "cant cant cant")
+        self.assertEqual(run.normalize_text("real-time"), "real time")
+        self.assertEqual(run.error_rate("can't", "cant"), 0)
+        self.assertEqual(run.error_rate("can’t", "cant", characters=True), 0)
         self.assertEqual(run.error_rate("one two", "one too"), 0.5)
         self.assertEqual(run.error_rate("abc", "adc", characters=True), 1 / 3)
         self.assertEqual(run.error_rate("", ""), 0)
@@ -109,6 +113,27 @@ class BenchmarkMetricsTests(unittest.TestCase):
 
 
 class ManifestTests(unittest.TestCase):
+    def test_manifest_rejects_case_insensitive_duplicate_clip_ids(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd() / "benchmarks") as temp_dir:
+            root = Path(temp_dir)
+            audio = root / "clip.wav"
+            audio.write_bytes(b"fixture")
+            clip = {
+                "id": "clip",
+                "audio": "clip.wav",
+                "sha256": hashlib.sha256(audio.read_bytes()).hexdigest(),
+                "language": "en",
+                "transcript": "hello",
+                "segments": [{"start": 0, "end": 1, "text": "hello"}],
+            }
+            manifest = root / "manifest.json"
+            manifest.write_text(
+                json.dumps({"license": "test", "clips": [clip, {**clip, "id": "Clip"}]}),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "Duplicate clip id"):
+                run.validate_manifest(manifest)
+
     def test_manifest_requires_references_and_verified_hash(self):
         with tempfile.TemporaryDirectory(dir=Path.cwd() / "benchmarks") as temp_dir:
             root = Path(temp_dir)
@@ -156,6 +181,28 @@ class ManifestTests(unittest.TestCase):
 
 
 class BenchmarkCliTests(unittest.TestCase):
+    def test_cold_queue_origin_is_after_model_loading(self):
+        payload = {
+            "backend": "whisper",
+            "model_path": "model",
+            "threads": 1,
+            "compute_type": "float32",
+            "clip": {},
+            "repetition": 0,
+            "output_dir": "results",
+            "decode_parameters": {},
+            "execution_mode": "cold",
+            "language_mode": "auto",
+        }
+        queue = SimpleNamespace(put=lambda value: responses.append(value))
+        responses = []
+        with patch.object(run.time, "perf_counter", side_effect=[10.0, 20.0, 20.1]), patch.object(
+            run, "load_backend", return_value={"model": object()}
+        ), patch.object(run, "run_clip", return_value={}) as run_clip:
+            run._cold_worker(payload, queue)
+        self.assertEqual(run_clip.call_args.args[-1], 20.1)
+        self.assertEqual(responses[0]["result"]["model_load_seconds"], 10.0)
+
     def test_run_refuses_missing_local_model_before_backend_loading(self):
         with tempfile.TemporaryDirectory(dir=Path.cwd() / "benchmarks") as temp_dir:
             root = Path(temp_dir)
@@ -216,6 +263,8 @@ class BenchmarkCliTests(unittest.TestCase):
             explicit = report["modes"]["resident_explicit"]
             self.assertEqual(auto["queue_job_count"], 3)
             self.assertGreaterEqual(auto["queue_total_seconds"], auto["model_load_seconds"])
+            self.assertIn("imports", auto["model_load_timing_policy"])
+            self.assertIn("after model loading", auto["queue_wait_timing_policy"])
             self.assertEqual(explicit["queue_job_count"], 3)
             self.assertGreaterEqual(explicit["queue_total_seconds"], explicit["model_load_seconds"])
             clip_report = auto["clips"][0]

@@ -37,9 +37,9 @@ def validate_manifest(path: Path) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]
         clip_id = clip.get("id")
         if not isinstance(clip_id, str) or not CLIP_ID_RE.fullmatch(clip_id):
             raise ValueError("Clip {} has an unsafe or missing id.".format(index))
-        if clip_id in seen_ids:
+        if clip_id.casefold() in seen_ids:
             raise ValueError("Duplicate clip id: {}".format(clip_id))
-        seen_ids.add(clip_id)
+        seen_ids.add(clip_id.casefold())
         audio, checksum = clip.get("audio"), clip.get("sha256")
         if not isinstance(audio, str) or not audio:
             raise ValueError("Clip {} must specify an audio path.".format(clip_id))

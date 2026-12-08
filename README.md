@@ -295,6 +295,10 @@ explícito y autodetección; forzar un idioma no demuestra detección correcta.
 Los tiempos del benchmark no son los porcentajes ni las ETA estimadas de la UI.
 El arnés mide su propia cola/escritura, no el empaquetado ni todos los costes de
 la interfaz; estas comprobaciones siguen necesitando pruebas aparte.
+La política del informe aclara que la carga en un proceso nuevo incluye
+importación e inicialización del backend, no solo lectura de pesos. El MAE
+temporal por índice es diagnóstico, no una alineación validada: no permite
+aceptar por sí solo la calidad de timestamps de otro motor.
 
 ### Evaluación opcional de faster-whisper
 
