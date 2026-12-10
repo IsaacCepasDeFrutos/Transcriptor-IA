@@ -2,6 +2,7 @@
 
 import argparse
 import ctypes
+from dataclasses import dataclass
 from difflib import SequenceMatcher
 import json
 import os
@@ -150,28 +151,105 @@ def write_document(path, text):
         raise ValueError("La corrección solo está disponible para TXT, DOCX y ODT.")
 
 
+@dataclass(frozen=True)
+class CorrectionResult:
+    text: str
+    has_rejected_changes: bool = False
+
+
+class UnsafeCorrectionError(RuntimeError):
+    pass
+
+
+def _normalized_words(value):
+    normalized = unicodedata.normalize("NFKD", value.casefold())
+    normalized = "".join(char for char in normalized if not unicodedata.combining(char))
+    return re.findall(r"[^\W_]+", normalized)
+
+
 def validate_correction(original, corrected):
     timestamp_pattern = r"\[\d+(?:\.\d+)?s\s*-\s*\d+(?:\.\d+)?s\]"
     if re.findall(timestamp_pattern, original) != re.findall(timestamp_pattern, corrected):
-        raise RuntimeError("El modelo alteró marcas de tiempo de la transcripción.")
+        raise UnsafeCorrectionError("El modelo alteró marcas de tiempo de la transcripción.")
     if re.findall(r"\d+", original) != re.findall(r"\d+", corrected):
-        raise RuntimeError("El modelo alteró cifras de la transcripción; revisa el resultado original.")
+        raise UnsafeCorrectionError("El modelo alteró cifras de la transcripción; revisa el resultado original.")
 
-    def words(value):
-        normalized = unicodedata.normalize("NFKD", value.casefold())
-        normalized = "".join(char for char in normalized if not unicodedata.combining(char))
-        return re.findall(r"[^\W_]+", normalized)
-
-    before, after = words(original), words(corrected)
+    before, after = _normalized_words(original), _normalized_words(corrected)
     matcher = SequenceMatcher(None, before, after, autojunk=False)
     for operation, start, end, new_start, new_end in matcher.get_opcodes():
         if operation in {"insert", "delete"}:
-            raise RuntimeError("El modelo añadió u omitió palabras; se conserva la transcripción original.")
+            raise UnsafeCorrectionError("El modelo añadió u omitió palabras; se conserva la transcripción original.")
         if operation == "replace":
             old = "".join(before[start:end])
             new = "".join(after[new_start:new_end])
             if SequenceMatcher(None, old, new, autojunk=False).ratio() < 0.6:
-                raise RuntimeError("El modelo cambió demasiado el texto; se conserva la transcripción original.")
+                raise UnsafeCorrectionError("El modelo cambió demasiado el texto; se conserva la transcripción original.")
+
+
+def retain_safe_corrections(original, corrected) -> CorrectionResult:
+    try:
+        validate_correction(original, corrected)
+    except UnsafeCorrectionError:
+        pass
+    else:
+        return CorrectionResult(corrected)
+
+    pattern = r"[^\W_]+(?:[\u0300-\u036f]+[^\W_]*)*"
+    before = list(re.finditer(pattern, original))
+    after = list(re.finditer(pattern, corrected))
+    if not before or not after:
+        return CorrectionResult(original, has_rejected_changes=True)
+    matcher = SequenceMatcher(
+        None,
+        ["".join(_normalized_words(match.group())) for match in before],
+        ["".join(_normalized_words(match.group())) for match in after],
+        autojunk=False,
+    )
+    pieces = []
+    previous_end = 0
+    previous_new_end = None
+
+    def append_piece(start, end, value, new_start=None, new_end=None):
+        nonlocal previous_end, previous_new_end
+        gap = original[previous_end:start]
+        # Keep punctuation around rejected edits; paragraph breaks can use a surviving word as an anchor.
+        if new_start is not None and new_start == previous_new_end:
+            gap = corrected[after[new_start - 1].end():after[new_start].start()]
+        elif new_start is not None and new_start > 0:
+            candidate_gap = corrected[after[new_start - 1].end():after[new_start].start()]
+            if re.search(r"\n\s*\n", candidate_gap):
+                gap = gap.rstrip() + "\n\n"
+        pieces.extend((gap, value))
+        previous_end, previous_new_end = end, new_end
+
+    for operation, start, end, new_start, new_end in matcher.get_opcodes():
+        if operation == "insert":
+            continue
+        if operation == "equal":
+            for old, new in zip(range(start, end), range(new_start, new_end)):
+                value = after[new].group()
+                if new != previous_new_end and before[old].group().casefold() == value.casefold():
+                    value = before[old].group()
+                append_piece(before[old].start(), before[old].end(), value, new, new + 1)
+            continue
+        source = original[before[start].start():before[end - 1].end()]
+        if operation == "replace":
+            candidate = corrected[after[new_start].start():after[new_end - 1].end()]
+            try:
+                validate_correction(source, candidate)
+            except UnsafeCorrectionError:
+                pass
+            else:
+                append_piece(before[start].start(), before[end - 1].end(), candidate, new_start, new_end)
+                continue
+        append_piece(before[start].start(), before[end - 1].end(), source)
+    pieces.append(original[previous_end:])
+    result = "".join(pieces)
+    try:
+        validate_correction(original, result)
+    except UnsafeCorrectionError:
+        return CorrectionResult(original, has_rejected_changes=True)
+    return CorrectionResult(result, has_rejected_changes=True)
 
 
 def split_text(text, tokenizer, max_tokens=256):
@@ -224,7 +302,7 @@ def split_text(text, tokenizer, max_tokens=256):
     return chunks
 
 
-def correct_text(text, directory, progress, cancelled):
+def correct_text(text, directory, progress, cancelled) -> CorrectionResult:
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -241,6 +319,7 @@ def correct_text(text, directory, progress, cancelled):
     model.eval()
     chunks = split_text(text, tokenizer)
     output = []
+    has_rejected_changes = False
     started = time.monotonic()
     for index, source in enumerate(chunks):
         if cancelled():
@@ -269,21 +348,22 @@ def correct_text(text, directory, progress, cancelled):
         corrected = tokenizer.decode(generated, skip_special_tokens=True).strip()
         if not corrected:
             raise RuntimeError("El modelo devolvió un fragmento vacío.")
-        timestamps = re.findall(r"\[\d+(?:\.\d+)?s\s*-\s*\d+(?:\.\d+)?s\]", source)
-        if timestamps and any(marker not in corrected for marker in timestamps):
-            raise RuntimeError("El modelo alteró marcas de tiempo de la transcripción.")
-        validate_correction(source, corrected)
-        output.append(corrected)
+        correction = retain_safe_corrections(source, corrected)
+        has_rejected_changes = has_rejected_changes or correction.has_rejected_changes
+        output.append(correction.text)
         completed = (index + 1) / len(chunks)
         elapsed = time.monotonic() - started
-        progress(completed, elapsed * (1 - completed) / completed, "Corrigiendo texto")
+        message = "Corrigiendo texto"
+        if has_rejected_changes:
+            message += " (se conservaron pasajes originales por cambios dudosos)"
+        progress(completed, elapsed * (1 - completed) / completed, message)
     result = "\n\n".join(output)
     if re.findall(r"\d+", text) != re.findall(r"\d+", result):
         raise RuntimeError("El modelo alteró cifras de la transcripción; revisa el resultado original.")
     timestamp_pattern = r"\[\d+(?:\.\d+)?s\s*-\s*\d+(?:\.\d+)?s\]"
     if re.findall(timestamp_pattern, text) != re.findall(timestamp_pattern, result):
         raise RuntimeError("El modelo alteró marcas de tiempo de la transcripción.")
-    return result
+    return CorrectionResult(result, has_rejected_changes)
 
 
 def main():

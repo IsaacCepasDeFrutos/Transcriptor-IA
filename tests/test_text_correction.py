@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from packaging.requirements import Requirement
 
-from transcribe.text_correction import install_model, model_installed, read_document, split_text, validate_correction, write_document
+from transcribe.text_correction import CorrectionResult, install_model, model_installed, read_document, retain_safe_corrections, split_text, validate_correction, write_document
 from ui.event_bus import EventType
 from ui.web import TranscriptionService, _validate_settings
 from tests.test_web import FakeWorker
@@ -100,6 +100,49 @@ class DocumentTests(unittest.TestCase):
                     else:
                         self.assertEqual(path.read_text(encoding="utf-8"), "Primer párrafo.\n\nSegundo párrafo.")
 
+    def test_partial_correction_preserves_unclear_phrase_and_keeps_typo_fix_and_paragraph(self):
+        original = "Todos devemos traerlo. Es un diocet naming. Hasta mañana."
+        proposed = "Todos debemos traerlo.\n\nEs un término médico inventado. Hasta mañana."
+        result = retain_safe_corrections(original, proposed)
+        self.assertEqual(result.text, "Todos debemos traerlo.\n\nEs un diocet naming. Hasta mañana.")
+        self.assertTrue(result.has_rejected_changes)
+        validate_correction(original, result.text)
+
+    def test_partial_correction_restores_deleted_negation_and_discards_added_words(self):
+        original = "No debes reiniciarlo. Nos vemos mañana."
+        result = retain_safe_corrections(
+            original, "debes reiniciarlo.\n\nNos vemos mañana a las 14:00."
+        )
+        self.assertEqual(result.text, "No debes reiniciarlo.\n\nNos vemos mañana.")
+        self.assertTrue(result.has_rejected_changes)
+
+    def test_partial_correction_preserves_numbers_and_timestamps(self):
+        original = "[0.0s - 2.0s] Costó 12 euros. Todos devemos traerlo."
+        result = retain_safe_corrections(
+            original, "[0.0s - 3.0s] Costó 14 euros.\n\nTodos debemos traerlo."
+        )
+        self.assertEqual(result.text, "[0.0s - 2.0s] Costó 12 euros.\n\nTodos debemos traerlo.")
+        self.assertTrue(result.has_rejected_changes)
+
+    def test_partial_correction_keeps_case_and_paragraph_next_to_rejected_edits(self):
+        result = retain_safe_corrections(
+            "En este caso hay un diocet naming. Todo sigue igual.",
+            "Este caso hay un término inventado.\n\nTodo sigue igual.",
+        )
+        self.assertEqual(result.text, "En este caso hay un diocet naming.\n\nTodo sigue igual.")
+        self.assertTrue(result.has_rejected_changes)
+
+    def test_partial_correction_keeps_whole_fragment_if_reconstruction_is_not_valid(self):
+        original = "[0.0s - 2.0s] Todos devemos traerlo."
+        result = retain_safe_corrections(original, "[0.0s-2.0s] Todos debemos traerlo.")
+        self.assertEqual(result.text, original)
+        self.assertTrue(result.has_rejected_changes)
+
+    def test_valid_correction_has_no_warning(self):
+        result = retain_safe_corrections("Todos devemos traerlo. Hasta mañana.", "Todos debemos traerlo.\n\nHasta mañana.")
+        self.assertEqual(result.text, "Todos debemos traerlo.\n\nHasta mañana.")
+        self.assertFalse(result.has_rejected_changes)
+
     def test_settings_validate_correction_options(self):
         self.assertTrue(_validate_settings({})["auto_correct"])
         for value in ([], "missing", 3):
@@ -137,11 +180,12 @@ class CorrectionQueueTests(unittest.TestCase):
     def test_automatic_correction_preserves_original_and_creates_second_output(self):
         job_id = self.add_job("automatic.wav")
         with patch("ui.web.model_installed", return_value=True), patch(
-            "ui.web.correct_text", return_value="Texto corregido.\n\nSegundo párrafo."
+            "ui.web.correct_text", return_value=CorrectionResult("Texto corregido.\n\nSegundo párrafo.")
         ):
             self.service.start_queue()
             job = self.wait_for(job_id, lambda item: item["correction_status"] in {"done", "error"})
         self.assertEqual(job["correction_status"], "done")
+        self.assertEqual(job["correction_message"], "Completada")
         self.assertEqual(self.service.output_path(job_id).read_text(encoding="utf-8"), "local transcript")
         self.assertEqual(
             self.service.output_path(job_id, corrected=True).read_text(encoding="utf-8"),
@@ -167,7 +211,7 @@ class CorrectionQueueTests(unittest.TestCase):
         self.wait_for(first, lambda item: item["status"] == "done" and self.service.state()["active_id"] is None)
         second = self.add_job("second.wav")
         with patch("ui.web.model_installed", return_value=True), patch(
-            "ui.web.correct_text", return_value="Texto corregido."
+            "ui.web.correct_text", return_value=CorrectionResult("Texto corregido.")
         ):
             self.service.correct(first)
             self.wait_for(first, lambda item: item["correction_status"] == "done")
@@ -202,7 +246,7 @@ class CorrectionQueueTests(unittest.TestCase):
                 raise TimeoutError("La prueba no liberó la corrección.")
             if cancelled():
                 raise InterruptedError("Corrección cancelada.")
-            return "Texto corregido."
+            return CorrectionResult("Texto corregido.")
 
         job_id = self.add_job("cancel.wav")
         with patch("ui.web.model_installed", return_value=True), patch("ui.web.correct_text", side_effect=correction):
@@ -214,6 +258,27 @@ class CorrectionQueueTests(unittest.TestCase):
                 release.set()
             self.wait_for(job_id, lambda item: item["correction_status"] == "cancelled")
         self.assertEqual(self.service.output_path(job_id).read_text(encoding="utf-8"), "local transcript")
+
+    def test_partial_correction_warning_remains_visible_after_download_is_ready(self):
+        job_id = self.add_job("partial.wav")
+        with patch("ui.web.model_installed", return_value=True), patch(
+            "ui.web.correct_text", return_value=CorrectionResult("Texto con pasajes originales.", True)
+        ):
+            self.service.start_queue()
+            job = self.wait_for(job_id, lambda item: item["correction_status"] == "done")
+        self.assertIn("aviso", job["correction_message"])
+        self.assertIsNone(job["correction_error"])
+        self.assertEqual(self.service.output_path(job_id, corrected=True).read_text(encoding="utf-8"), "Texto con pasajes originales.")
+        self.assertEqual(self.service.output_path(job_id).read_text(encoding="utf-8"), "local transcript")
+
+    def test_fully_rejected_correction_is_not_reported_as_corrected(self):
+        job_id = self.add_job("unchanged.wav")
+        with patch("ui.web.model_installed", return_value=True), patch(
+            "ui.web.correct_text", return_value=CorrectionResult("local transcript", True)
+        ):
+            self.service.start_queue()
+            job = self.wait_for(job_id, lambda item: item["correction_status"] == "done")
+        self.assertTrue(job["correction_message"].startswith("Sin cambios:"))
 
 
 if __name__ == "__main__":

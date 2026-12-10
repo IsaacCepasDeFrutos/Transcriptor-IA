@@ -13,6 +13,7 @@ from urllib.request import Request, urlopen
 from unittest.mock import patch
 import sys
 
+from transcribe.text_correction import CorrectionResult
 from ui.event_bus import EventType
 from ui.web import (
     CHUNK_SIZE,
@@ -217,7 +218,7 @@ class LocalWebTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertEqual(job["status"], "done")
         with patch("ui.web.model_installed", return_value=True), patch(
-            "ui.web.correct_text", return_value="Texto corregido."
+            "ui.web.correct_text", return_value=CorrectionResult("Texto corregido.")
         ):
             self.request(f"/api/jobs/{job_id}/correct", "POST", b"", self.auth()).close()
             deadline = time.monotonic() + 3

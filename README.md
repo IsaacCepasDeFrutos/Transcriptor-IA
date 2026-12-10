@@ -175,7 +175,10 @@ fuente, instala `packaging/requirements-runtime.txt` y descarga el modelo desde
 la interfaz. Guarda la configuración después de cambiar el modelo.
 
 Los modelos pueden cambiar el significado, inventar u omitir detalles. La
-aplicación rechaza algunos cambios sospechosos, pero eso no garantiza fidelidad.
+aplicación descarta algunos cambios sospechosos, conserva los pasajes originales
+afectados y mantiene las correcciones y el formato que superan la validación.
+En ese caso muestra un aviso al terminar; si no puede validar el fragmento
+reconstruido, lo conserva completo sin cambios. Esto no garantiza fidelidad.
 Revisa siempre la versión corregida frente al original y, cuando sea necesario,
 frente al audio. Si la corrección falla, el original permanece disponible.
 

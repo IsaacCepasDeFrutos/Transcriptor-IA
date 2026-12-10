@@ -443,7 +443,7 @@ class TranscriptionService:
                 number += 1
             temporary = destination.with_name(f".{uuid.uuid4().hex}{source.suffix}")
             try:
-                write_document(temporary, result)
+                write_document(temporary, result.text)
                 if record["correction_cancel"].is_set():
                     raise InterruptedError("Corrección cancelada.")
                 os.replace(temporary, destination)
@@ -453,6 +453,13 @@ class TranscriptionService:
                 record["corrected_output"] = destination
                 record["correction_status"] = "done"
                 record["correction_message"] = "Completada"
+                if result.has_rejected_changes:
+                    record["correction_message"] = (
+                        "Completada con aviso: se descartaron cambios dudosos y se conservaron los pasajes originales."
+                        if result.text.strip() != text.strip() else
+                        "Sin cambios: se rechazaron las propuestas del modelo y se conserva el texto original."
+                    )
+                    logger.warning("Se descartaron cambios del corrector en el trabajo web %s", record["id"])
                 record["correction_progress"] = 1.0
                 record["correction_eta"] = 0
         except InterruptedError:
