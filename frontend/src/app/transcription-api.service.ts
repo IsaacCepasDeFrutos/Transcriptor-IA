@@ -55,7 +55,8 @@ export interface AppState {
   settings: TranscriptionSettings;
   active_id: string | null;
   warnings?: string[];
-  correction_models: Record<string, { installed: boolean; size_gb: number }>;
+  whisper_models: Record<string, { installed: boolean }>;
+  correction_models: Record<string, { installed: boolean; removable: boolean; size_gb: number }>;
   model_download: ModelDownload;
 }
 
@@ -108,6 +109,12 @@ export class TranscriptionApiService {
   installCorrectionModel(model: string): Observable<{ started: boolean }> {
     return this.http.post<{ started: boolean }>(
       '/api/correction-models/install', { model }, { headers: this.headers },
+    );
+  }
+
+  uninstallModel(kind: 'whisper' | 'correction', model: string): Observable<{ removed: boolean }> {
+    return this.http.post<{ removed: boolean }>(
+      '/api/models/uninstall', { kind, model }, { headers: this.headers },
     );
   }
 

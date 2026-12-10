@@ -63,7 +63,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   state: AppState = {
     jobs: [], settings: DEFAULT_SETTINGS, active_id: null,
-    correction_models: {},
+    correction_models: {}, whisper_models: {},
     model_download: {
       status: 'idle', phase: 'idle', model: null, error: null, message: '',
       completed_files: 0, total_files: null, elapsed_seconds: 0, inactive_seconds: 0, logs: [],
@@ -83,6 +83,9 @@ export class AppComponent implements OnInit, OnDestroy {
   savingSettings = false;
   requestingCorrectionDownload = false;
   correctionModelRequestError = '';
+  removingModel: 'whisper' | 'correction' | null = null;
+  modelRemovalStatus = { whisper: '', correction: '' };
+  modelRemovalError = { whisper: false, correction: false };
   shuttingDown = false;
   draggingFiles = false;
   darkMode = false;
@@ -312,7 +315,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   async downloadCorrectionModel(): Promise<void> {
-    if (this.correctionDownloadBusy || this.shuttingDown) return;
+    if (this.correctionDownloadBusy || this.shuttingDown || this.removingModel) return;
     const model = this.settings.correction_model;
     const info = this.state.correction_models[model];
     if (!info || info.installed) return;
@@ -325,6 +328,39 @@ export class AppComponent implements OnInit, OnDestroy {
       this.correctionModelRequestError = this.errorMessage(error);
     } finally {
       this.requestingCorrectionDownload = false;
+    }
+  }
+
+  get modelRemovalBlocked(): boolean {
+    return !!this.removingModel || this.correctionDownloadBusy || this.shuttingDown ||
+      this.connectionState !== 'connected' || this.state.active_id !== null ||
+      this.state.jobs.some((job) =>
+        ['queued', 'running', 'paused', 'cancelling'].includes(job.status) ||
+        ['queued', 'running', 'cancelling'].includes(job.correction_status));
+  }
+
+  async uninstallModel(kind: 'whisper' | 'correction'): Promise<void> {
+    if (this.modelRemovalBlocked) return;
+    const model = kind === 'whisper' ? this.settings.model : this.settings.correction_model;
+    const label = kind === 'whisper' ? `Whisper ${model}` : `Corrección ${this.correctionModelLabel(model)}`;
+    if (!window.confirm(
+      `¿Desinstalar ${label}? Se borrarán sus archivos locales, no tus transcripciones. ` +
+      (kind === 'whisper'
+        ? 'Se descargará de nuevo al transcribir con este modelo. La caché puede estar compartida con otras aplicaciones.'
+        : 'Tendrás que descargarlo de nuevo antes de corregir.'),
+    )) return;
+    this.removingModel = kind;
+    this.modelRemovalStatus[kind] = `Desinstalando ${label}…`;
+    this.modelRemovalError[kind] = false;
+    try {
+      await firstValueFrom(this.api.uninstallModel(kind, model));
+      this.modelRemovalStatus[kind] = `${label} desinstalado. Tus transcripciones se conservan.`;
+      await this.refresh();
+    } catch (error: unknown) {
+      this.modelRemovalStatus[kind] = this.errorMessage(error);
+      this.modelRemovalError[kind] = true;
+    } finally {
+      this.removingModel = null;
     }
   }
 

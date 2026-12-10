@@ -45,6 +45,17 @@ DEFAULT_SETTINGS = {
     "auto_correct": True, "correction_model": None,
 }
 FAST_MODE_NOTICE = "Se ha retirado «Modo rápido»: no aplicaba una optimización real. Tus demás ajustes se conservan."
+WHISPER_MODEL_FILES = {
+    "tiny": "tiny.pt", "base": "base.pt", "small": "small.pt",
+    "medium": "medium.pt", "large": "large-v3.pt",
+}
+
+
+def whisper_model_path(name):
+    if not isinstance(name, str) or name not in WHISPER_MODEL_FILES:
+        raise ValueError("Modelo de transcripción no válido.")
+    cache = Path(os.getenv("XDG_CACHE_HOME", str(Path.home() / ".cache")))
+    return cache / "whisper" / WHISPER_MODEL_FILES[name]
 
 
 class ClientLeaseRegistry:
@@ -344,6 +355,46 @@ class TranscriptionService:
             self._download_progress("preparing", 0, None, "Preparando la descarga del modelo.")
             self._download_thread = threading.Thread(target=self._download_model, args=(name,), daemon=True)
             self._download_thread.start()
+
+    def uninstall_model(self, kind, name):
+        if kind == "whisper":
+            target = whisper_model_path(name)
+        elif kind == "correction":
+            if not isinstance(name, str):
+                raise ValueError("Modelo de corrección no válido.")
+            target = model_directory(self.data_dir, name)
+        else:
+            raise ValueError("Tipo de modelo no válido.")
+        with self._lock:
+            if self._stopping:
+                raise ValueError("La aplicación se está cerrando.")
+            if self._active_id is not None or any(
+                record["status"] in {"queued", "running", "paused", "cancelling"}
+                or record["correction_status"] in {"queued", "running", "cancelling"}
+                for record in self._jobs.values()
+            ):
+                raise ValueError("Termina o cancela los trabajos pendientes antes de desinstalar modelos.")
+            if self._model_download["status"] == "running":
+                raise ValueError("Espera a que termine la descarga antes de desinstalar modelos.")
+            # Never follow a redirected cache directory when recursively deleting weights.
+            if kind == "correction" and (
+                target.is_symlink() or target.resolve().parent != (self.data_dir / "correction_models").absolute()
+            ):
+                raise ValueError("La carpeta del modelo está redirigida; no se puede desinstalar desde la aplicación.")
+            if not target.exists():
+                raise ValueError("El modelo ya no está instalado.")
+            self._models.release()
+            if kind == "whisper":
+                target.unlink()
+            else:
+                shutil.rmtree(target)
+                if self._model_download["model"] == name:
+                    self._model_download.update(
+                        status="idle", phase="idle", message="", error=None, model=None,
+                        completed_files=0, total_files=None, logs=[],
+                    )
+                    self._download_started_at = self._download_updated_at = self._download_finished_at = None
+            logger.info("Modelo %s %s desinstalado de %s", kind, name, target)
 
     def _download_progress(self, phase, completed, total, message):
         with self._lock:
@@ -719,7 +770,11 @@ class TranscriptionService:
                 })
             return {"jobs": jobs, "settings": dict(self.settings), "active_id": self._active_id,
                     "warnings": list(self.warnings), "model_download": download,
-                    "correction_models": {name: {"installed": model_installed(self.data_dir, name), "size_gb": model["size_gb"]}
+                    "whisper_models": {name: {"installed": whisper_model_path(name).is_file()}
+                                       for name in WHISPER_MODEL_FILES},
+                    "correction_models": {name: {"installed": model_installed(self.data_dir, name),
+                                                 "removable": model_directory(self.data_dir, name).exists(),
+                                                 "size_gb": model["size_gb"]}
                                           for name, model in MODELS.items()}}
 
     def output_path(self, job_id, corrected=False):
@@ -898,6 +953,10 @@ def create_local_server(service, host=HOST, port=0, token=None, web_root=None, l
                     body = self._body_json()
                     service.install_correction_model(body.get("model"))
                     self._json(202, {"started": True})
+                elif path == "/api/models/uninstall":
+                    body = self._body_json()
+                    service.uninstall_model(body.get("kind"), body.get("model"))
+                    self._json(200, {"removed": True})
                 elif path == "/api/lifecycle/heartbeat":
                     body = self._body_json()
                     self.server.client_leases.heartbeat(body.get("client_id"))

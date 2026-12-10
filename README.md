@@ -174,6 +174,14 @@ desde configuración si todavía no está instalado. Para ejecutar desde código
 fuente, instala `packaging/requirements-runtime.txt` y descarga el modelo desde
 la interfaz. Guarda la configuración después de cambiar el modelo.
 
+Debajo del estado de cada modelo hay un botón independiente para desinstalarlo,
+con confirmación y sin borrar transcripciones ni cambiar el modelo seleccionado.
+Primero termina o cancela los trabajos pendientes y espera a que finalicen las
+descargas. El corrector también permite eliminar una instalación incompleta.
+Whisper usa la caché `XDG_CACHE_HOME/whisper` o `~/.cache/whisper`, que puede estar
+compartida con otras aplicaciones; se volverá a descargar automáticamente al
+transcribir con ese modelo. El corrector requiere pulsar «Descargar modelo» de nuevo.
+
 La instalación muestra sus fases (preparación, descarga, verificación y resultado),
 tiempo transcurrido y un registro desplegable con horas. La barra cuenta archivos
 completos, no bytes: un archivo de pesos grande puede tardar sin que avance el

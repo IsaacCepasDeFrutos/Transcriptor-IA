@@ -236,6 +236,16 @@
             <option value="tiny">tiny</option><option value="base">base</option><option value="small">small</option>
             <option value="medium">medium</option><option value="large">large</option>
           </select>
+          <p class="model-availability" [class.available]="state.whisper_models[settings.model]?.installed" role="status">
+            {{ !state.whisper_models[settings.model] ? 'Consultando disponibilidad…' :
+              state.whisper_models[settings.model].installed ? '✓ Descargado en la caché local' :
+              'No descargado; se descargará al transcribir (requiere Internet)' }}
+          </p>
+          <button *ngIf="state.whisper_models[settings.model]?.installed" type="button" class="secondary"
+            [disabled]="modelRemovalBlocked" (click)="uninstallModel('whisper')">
+            {{ removingModel === 'whisper' ? 'Desinstalando…' : 'Desinstalar modelo de transcripción' }}
+          </button>
+          <p *ngIf="modelRemovalStatus.whisper" [class.error]="modelRemovalError.whisper" role="status">{{ modelRemovalStatus.whisper }}</p>
         </div>
         <div class="setting">
           <div class="setting-heading">
@@ -305,12 +315,6 @@
             Segmentar archivos largos
             </label></app-info-tip>
         </div>
-        <div class="checkbox-setting">
-          <label class="checkbox" for="auto-correct">
-            <input id="auto-correct" type="checkbox" [(ngModel)]="settings.auto_correct">
-            Dar forma y corregir automáticamente
-          </label>
-        </div>
         <div class="setting">
           <label for="correction-model">Modelo local de corrección</label>
           <select id="correction-model" [(ngModel)]="settings.correction_model"
@@ -319,11 +323,23 @@
             <option value="medium">Mediano · 1,5B · ~3,1 GB</option>
             <option value="large">Grande · 7B · ~15 GB</option>
           </select>
+          <div class="checkbox-setting">
+            <label class="checkbox" for="auto-correct">
+              <input id="auto-correct" type="checkbox" [(ngModel)]="settings.auto_correct">
+              Dar forma y corregir automáticamente
+            </label>
+          </div>
           <p class="model-availability" [class.available]="state.correction_models[settings.correction_model]?.installed" role="status">
             {{ !state.correction_models[settings.correction_model] ? 'Consultando disponibilidad…' :
               state.correction_models[settings.correction_model].installed ? '✓ Instalado y listo para usar sin conexión' :
               correctionDownloadBusy ? 'Instalación en curso; espera a que se verifiquen los archivos' : 'Pendiente de descargar (no es un error)' }}
           </p>
+          <button *ngIf="state.correction_models[settings.correction_model]?.removable" type="button" class="secondary"
+            [disabled]="modelRemovalBlocked" (click)="uninstallModel('correction')">
+            {{ removingModel === 'correction' ? 'Desinstalando…' : 'Desinstalar modelo de corrección' }}
+          </button>
+          <p *ngIf="modelRemovalStatus.correction" [class.error]="modelRemovalError.correction" role="status">{{ modelRemovalStatus.correction }}</p>
+          <p class="muted">Para desinstalar modelos, termina o cancela los trabajos pendientes y espera a que finalicen las descargas.</p>
           <p class="muted">La corrección usa CPU. El modelo grande puede requerir más de 30 GB de RAM.
             Puede equivocarse; revisa el resultado original.
           </p>
@@ -333,7 +349,7 @@
             Seleccionar un modelo no inicia su descarga.
           </p>
           <button *ngIf="!state.correction_models[settings.correction_model]?.installed" type="button" class="secondary"
-            [disabled]="correctionDownloadBusy || shuttingDown || connectionState !== 'connected' || !state.correction_models[settings.correction_model]"
+            [disabled]="correctionDownloadBusy || removingModel !== null || shuttingDown || connectionState !== 'connected' || !state.correction_models[settings.correction_model]"
             (click)="downloadCorrectionModel()">
             {{ requestingCorrectionDownload ? 'Solicitando descarga…' : state.model_download.status === 'running' ? 'Descarga en curso…' :
               correctionModelRequestError || (state.model_download.status === 'error' && showModelDownload) ? 'Reintentar descarga' : 'Descargar modelo' }}
