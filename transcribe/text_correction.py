@@ -1,0 +1,302 @@
+"""Local, offline text correction using explicitly installed language models."""
+
+import argparse
+import ctypes
+from difflib import SequenceMatcher
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import time
+import unicodedata
+
+
+MODELS = {
+    "small": {
+        "repo": "Qwen/Qwen2.5-0.5B-Instruct",
+        "revision": "7ae557604adf67be50417f59c2c2f167def9a775",
+        "size_gb": 1.0,
+    },
+    "medium": {
+        "repo": "Qwen/Qwen2.5-1.5B-Instruct",
+        "revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+        "size_gb": 3.1,
+    },
+    "large": {
+        "repo": "Qwen/Qwen2.5-7B-Instruct",
+        "revision": "a09a35458c702b33eeacc393d103063234e8bc28",
+        "size_gb": 15.0,
+    },
+}
+
+
+def recommended_model():
+    """Choose a conservative CPU model from physical RAM, not available VRAM."""
+    try:
+        if sys.platform == "win32":
+            class MemoryStatus(ctypes.Structure):
+                _fields_ = [
+                    ("length", ctypes.c_ulong), ("load", ctypes.c_ulong),
+                    ("total_physical", ctypes.c_ulonglong), ("available_physical", ctypes.c_ulonglong),
+                    ("total_page", ctypes.c_ulonglong), ("available_page", ctypes.c_ulonglong),
+                    ("total_virtual", ctypes.c_ulonglong), ("available_virtual", ctypes.c_ulonglong),
+                    ("available_extended_virtual", ctypes.c_ulonglong),
+                ]
+
+            status = MemoryStatus()
+            status.length = ctypes.sizeof(status)
+            if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                raise OSError("No se pudo determinar la memoria física.")
+            memory = status.total_physical
+        else:
+            memory = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    except (AttributeError, OSError, ValueError):
+        return "small"
+    return "medium" if memory >= 16 * 1024**3 else "small"
+
+
+def model_directory(data_dir, name):
+    if name not in MODELS:
+        raise ValueError("Modelo de corrección no válido.")
+    return Path(data_dir) / "correction_models" / name
+
+
+def model_installed(data_dir, name):
+    directory = model_directory(data_dir, name)
+    marker = directory / "installed.json"
+    try:
+        metadata = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(metadata, dict) or metadata.get("revision") != MODELS[name]["revision"]:
+        return False
+    if not all((directory / file).is_file() for file in ("config.json", "tokenizer.json")):
+        return False
+    index = directory / "model.safetensors.index.json"
+    if index.exists():
+        try:
+            weights = set(json.loads(index.read_text(encoding="utf-8"))["weight_map"].values())
+            if not weights or any(Path(name).name != name for name in weights):
+                return False
+            return all((directory / name).is_file() and (directory / name).stat().st_size > 0 for name in weights)
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+    weights = directory / "model.safetensors"
+    return weights.is_file() and weights.stat().st_size > 0
+
+
+def install_model(data_dir, name):
+    from huggingface_hub import snapshot_download
+
+    directory = model_directory(data_dir, name)
+    if model_installed(data_dir, name):
+        return directory
+    directory.mkdir(parents=True, exist_ok=True)
+    snapshot_download(
+        repo_id=MODELS[name]["repo"],
+        revision=MODELS[name]["revision"],
+        local_dir=str(directory),
+        token=False,
+        allow_patterns=[
+            "*.json", "*.safetensors", "merges.txt", "vocab.json",
+            "tokenizer.model", "LICENSE",
+        ],
+    )
+    marker = directory / "installed.json"
+    marker.write_text(json.dumps({"revision": MODELS[name]["revision"]}), encoding="utf-8")
+    if not model_installed(data_dir, name):
+        marker.unlink(missing_ok=True)
+        raise RuntimeError("La descarga del modelo de corrección está incompleta.")
+    return directory
+
+
+def read_document(path):
+    path = Path(path)
+    if path.suffix.lower() == ".txt":
+        return path.read_text(encoding="utf-8")
+    if path.suffix.lower() == ".docx":
+        from docx import Document
+        return "\n".join(paragraph.text for paragraph in Document(path).paragraphs)
+    if path.suffix.lower() == ".odt":
+        from odf.opendocument import load
+        from odf.text import P
+        from odf.teletype import extractText
+        return "\n".join(extractText(paragraph) for paragraph in load(str(path)).getElementsByType(P))
+    raise ValueError("La corrección solo está disponible para TXT, DOCX y ODT.")
+
+
+def write_document(path, text):
+    path = Path(path)
+    paragraphs = [part.strip() for part in re.split(r"\n\s*\n", text) if part.strip()]
+    if not paragraphs:
+        raise ValueError("El texto corregido está vacío.")
+    if path.suffix.lower() == ".txt":
+        path.write_text("\n\n".join(paragraphs), encoding="utf-8")
+    elif path.suffix.lower() == ".docx":
+        from docx import Document
+        document = Document()
+        for paragraph in paragraphs:
+            document.add_paragraph(paragraph)
+        document.save(path)
+    elif path.suffix.lower() == ".odt":
+        from odf.opendocument import OpenDocumentText
+        from odf.text import P
+        document = OpenDocumentText()
+        for paragraph in paragraphs:
+            document.text.addElement(P(text=paragraph))
+        document.save(str(path), addsuffix=False)
+    else:
+        raise ValueError("La corrección solo está disponible para TXT, DOCX y ODT.")
+
+
+def validate_correction(original, corrected):
+    timestamp_pattern = r"\[\d+(?:\.\d+)?s\s*-\s*\d+(?:\.\d+)?s\]"
+    if re.findall(timestamp_pattern, original) != re.findall(timestamp_pattern, corrected):
+        raise RuntimeError("El modelo alteró marcas de tiempo de la transcripción.")
+    if re.findall(r"\d+", original) != re.findall(r"\d+", corrected):
+        raise RuntimeError("El modelo alteró cifras de la transcripción; revisa el resultado original.")
+
+    def words(value):
+        normalized = unicodedata.normalize("NFKD", value.casefold())
+        normalized = "".join(char for char in normalized if not unicodedata.combining(char))
+        return re.findall(r"[^\W_]+", normalized)
+
+    before, after = words(original), words(corrected)
+    matcher = SequenceMatcher(None, before, after, autojunk=False)
+    for operation, start, end, new_start, new_end in matcher.get_opcodes():
+        if operation in {"insert", "delete"}:
+            raise RuntimeError("El modelo añadió u omitió palabras; se conserva la transcripción original.")
+        if operation == "replace":
+            old = "".join(before[start:end])
+            new = "".join(after[new_start:new_end])
+            if SequenceMatcher(None, old, new, autojunk=False).ratio() < 0.6:
+                raise RuntimeError("El modelo cambió demasiado el texto; se conserva la transcripción original.")
+
+
+def split_text(text, tokenizer, max_tokens=256):
+    offsets = tokenizer(text, add_special_tokens=False, return_offsets_mapping=True)["offset_mapping"]
+    chunks = []
+    start_token = 0
+    start_char = 0
+    while start_token < len(offsets):
+        end_token = min(start_token + max_tokens, len(offsets))
+        if end_token < len(offsets):
+            boundaries = [
+                index for index in range(start_token + 1, end_token + 1)
+                if offsets[index][0] > start_char and offsets[index - 1][1] <= offsets[index][0]
+            ]
+            if not boundaries:
+                raise ValueError("No se pudo dividir la transcripción sin perder caracteres.")
+            word_boundaries = [
+                index for index in boundaries
+                if text[offsets[index][0] - 1].isspace() or text[offsets[index][0]].isspace()
+            ]
+            end_token = (word_boundaries or boundaries)[-1]
+        while True:
+            if end_token == len(offsets):
+                end_char = len(text)
+            else:
+                end_char = offsets[end_token][0]
+            chunk = text[start_char:end_char].strip()
+            if chunk and len(tokenizer.encode(chunk, add_special_tokens=False)) <= max_tokens:
+                break
+            boundaries = [
+                index for index in range(start_token + 1, end_token + 1)
+                if index < len(offsets) and offsets[index][0] > start_char
+                and offsets[index - 1][1] <= offsets[index][0]
+            ]
+            if not boundaries:
+                raise ValueError("No se pudo dividir la transcripción sin perder caracteres.")
+            if end_token < len(offsets) and boundaries[-1] == end_token:
+                boundaries.pop()
+            if not boundaries:
+                raise ValueError("No se pudo dividir la transcripción sin perder caracteres.")
+            word_boundaries = [
+                index for index in boundaries
+                if text[offsets[index][0] - 1].isspace() or text[offsets[index][0]].isspace()
+            ]
+            end_token = (word_boundaries or boundaries)[-1]
+        chunks.append(chunk)
+        start_token, start_char = end_token, end_char
+    if not chunks:
+        raise ValueError("La transcripción está vacía.")
+    return chunks
+
+
+def correct_text(text, directory, progress, cancelled):
+    import torch
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    if not text.strip():
+        raise ValueError("La transcripción está vacía.")
+    if cancelled():
+        raise InterruptedError("Corrección cancelada.")
+    progress(0.0, None, "Cargando modelo de corrección")
+    tokenizer = AutoTokenizer.from_pretrained(str(directory), local_files_only=True, trust_remote_code=False)
+    model = AutoModelForCausalLM.from_pretrained(
+        str(directory), local_files_only=True, trust_remote_code=False,
+        use_safetensors=True, torch_dtype=torch.float32,
+    )
+    model.eval()
+    chunks = split_text(text, tokenizer)
+    output = []
+    started = time.monotonic()
+    for index, source in enumerate(chunks):
+        if cancelled():
+            raise InterruptedError("Corrección cancelada.")
+        messages = [
+            {"role": "system", "content": (
+                "Corrige únicamente errores ortográficos evidentes y añade párrafos. Mantén todas "
+                "las palabras correctas, el sujeto, tiempo y persona gramatical de los verbos y cada "
+                "dato. No inventes palabras, no resumas ni omitas detalles. Responde solo con el "
+                "texto corregido, sin comillas, en el idioma original."
+            )},
+            {"role": "user", "content": "Yo teno que envíar el correo."},
+            {"role": "assistant", "content": "Yo tengo que enviar el correo."},
+            {"role": "user", "content": source},
+        ]
+        inputs = tokenizer.apply_chat_template(
+            messages, tokenize=True, add_generation_prompt=True, return_tensors="pt",
+        )
+        with torch.inference_mode():
+            generated = model.generate(
+                inputs, attention_mask=torch.ones_like(inputs), max_new_tokens=512, do_sample=False,
+                pad_token_id=tokenizer.eos_token_id,
+            )[0, inputs.shape[-1]:]
+        if len(generated) >= 512 and generated[-1].item() != tokenizer.eos_token_id:
+            raise RuntimeError("La corrección quedó truncada; no se guardará el resultado incompleto.")
+        corrected = tokenizer.decode(generated, skip_special_tokens=True).strip()
+        if not corrected:
+            raise RuntimeError("El modelo devolvió un fragmento vacío.")
+        timestamps = re.findall(r"\[\d+(?:\.\d+)?s\s*-\s*\d+(?:\.\d+)?s\]", source)
+        if timestamps and any(marker not in corrected for marker in timestamps):
+            raise RuntimeError("El modelo alteró marcas de tiempo de la transcripción.")
+        validate_correction(source, corrected)
+        output.append(corrected)
+        completed = (index + 1) / len(chunks)
+        elapsed = time.monotonic() - started
+        progress(completed, elapsed * (1 - completed) / completed, "Corrigiendo texto")
+    result = "\n\n".join(output)
+    if re.findall(r"\d+", text) != re.findall(r"\d+", result):
+        raise RuntimeError("El modelo alteró cifras de la transcripción; revisa el resultado original.")
+    timestamp_pattern = r"\[\d+(?:\.\d+)?s\s*-\s*\d+(?:\.\d+)?s\]"
+    if re.findall(timestamp_pattern, text) != re.findall(timestamp_pattern, result):
+        raise RuntimeError("El modelo alteró marcas de tiempo de la transcripción.")
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--install", action="store_true", required=True)
+    parser.add_argument("--data-dir", required=True)
+    parser.add_argument("--model", choices=MODELS, default=None)
+    args = parser.parse_args()
+    name = args.model or recommended_model()
+    print(f"Descargando modelo de corrección {name} ({MODELS[name]['size_gb']} GB aprox.)...")
+    install_model(args.data_dir, name)
+    print(f"Modelo de corrección disponible: {name}")
+
+
+if __name__ == "__main__":
+    main()

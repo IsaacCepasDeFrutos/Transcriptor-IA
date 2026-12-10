@@ -200,6 +200,42 @@ class LocalWebTests(unittest.TestCase):
         headers.update(extra or {})
         return headers
 
+    def test_corrected_output_has_separate_authenticated_action_and_download(self):
+        self.service.set_settings({"auto_correct": False})
+        response = self.request(
+            "/api/files", "POST", b"audio",
+            self.auth({"X-Filename": "correction.wav", "Content-Length": "5"}),
+        )
+        job_id = json.load(response)["id"]
+        self.request("/api/start", "POST", b"", self.auth({"Content-Length": "0"})).close()
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            state = self.service.state()
+            job = state["jobs"][0]
+            if job["status"] == "done" and state["active_id"] is None:
+                break
+            time.sleep(0.01)
+        self.assertEqual(job["status"], "done")
+        with patch("ui.web.model_installed", return_value=True), patch(
+            "ui.web.correct_text", return_value="Texto corregido."
+        ):
+            self.request(f"/api/jobs/{job_id}/correct", "POST", b"", self.auth()).close()
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                job = self.service.state()["jobs"][0]
+                if job["correction_status"] in {"done", "error"}:
+                    break
+                time.sleep(0.01)
+        self.assertEqual(job["correction_status"], "done")
+        with self.request(f"/api/jobs/{job_id}/output") as response:
+            self.assertEqual(response.read(), b"local transcript")
+        with self.request(f"/api/jobs/{job_id}/corrected-output") as response:
+            self.assertEqual(response.read(), "Texto corregido.".encode("utf-8"))
+        with self.assertRaises(HTTPError) as error:
+            self.request(f"/api/jobs/{job_id}/correct", "POST", b"")
+        self.assertEqual(error.exception.code, 403)
+        error.exception.close()
+
     def test_launcher_waits_for_loopback_server_before_opening_browser(self):
         self.assertEqual(self.url.split(":")[1].strip("/"), "127.0.0.1")
         with patch("webbrowser.open", return_value=True) as open_browser:

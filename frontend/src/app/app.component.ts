@@ -20,6 +20,8 @@ const DEFAULT_SETTINGS: TranscriptionSettings = {
   temperature: 0,
   beam_size: 5,
   segment_videos: false,
+  auto_correct: true,
+  correction_model: 'small',
 };
 
 const ACTIVE_STATUSES = new Set(['queued', 'running', 'paused', 'cancelling']);
@@ -59,7 +61,10 @@ export class AppComponent implements OnInit, OnDestroy {
   @ViewChild('filesInput') private filesInput?: ElementRef<HTMLInputElement>;
   @ViewChild('folderInput') private folderInput?: ElementRef<HTMLInputElement>;
 
-  state: AppState = { jobs: [], settings: DEFAULT_SETTINGS, active_id: null };
+  state: AppState = {
+    jobs: [], settings: DEFAULT_SETTINGS, active_id: null,
+    correction_models: {}, model_download: { status: 'idle', model: null, error: null },
+  };
   settings: TranscriptionSettings = { ...DEFAULT_SETTINGS };
   selectedFiles: File[] = [];
   skippedFileCount = 0;
@@ -253,14 +258,37 @@ export class AppComponent implements OnInit, OnDestroy {
     }
   }
 
-  async jobAction(job: TranscriptionJob, action: 'pause' | 'resume' | 'cancel'): Promise<void> {
+  async jobAction(job: TranscriptionJob, action: 'pause' | 'resume' | 'cancel' | 'correct' | 'cancel_correction'): Promise<void> {
     try {
+      if (action === 'correct') {
+        await firstValueFrom(this.api.saveSettings({ ...this.settings }));
+      }
       await firstValueFrom(this.api.jobAction(job.id, action));
       this.showNotice('');
       await this.refresh();
     } catch (error: unknown) {
       this.showNotice(this.errorMessage(error), true);
     }
+  }
+
+  async selectCorrectionModel(model: string): Promise<void> {
+    const info = this.state.correction_models[model];
+    if (!info || info.installed) return;
+    if (!window.confirm(`El modelo necesita Internet y aproximadamente ${info.size_gb} GB de disco. ¿Descargarlo ahora?`)) {
+      return;
+    }
+    try {
+      await firstValueFrom(this.api.installCorrectionModel(model));
+      await this.refresh();
+    } catch (error: unknown) {
+      this.showNotice(this.errorMessage(error), true);
+    }
+  }
+
+  canCorrect(job: TranscriptionJob): boolean {
+    return job.status === 'done' && this.state.active_id !== job.id && !!job.output_name &&
+      /\.(txt|docx|odt)$/i.test(job.output_name) &&
+      !['queued', 'running', 'cancelling'].includes(job.correction_status);
   }
 
   async closeApplication(): Promise<void> {

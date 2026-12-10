@@ -11,6 +11,8 @@ export interface TranscriptionSettings {
   temperature: number;
   beam_size: number;
   segment_videos: boolean;
+  auto_correct: boolean;
+  correction_model: string;
 }
 
 export interface TranscriptionJob {
@@ -23,6 +25,12 @@ export interface TranscriptionJob {
   output_name: string | null;
   error: string | null;
   logs: string[];
+  correction_status: string;
+  correction_progress: number;
+  correction_eta: number | null;
+  correction_error: string | null;
+  correction_message: string;
+  corrected_output_name: string | null;
 }
 
 export interface AppState {
@@ -30,6 +38,8 @@ export interface AppState {
   settings: TranscriptionSettings;
   active_id: string | null;
   warnings?: string[];
+  correction_models: Record<string, { installed: boolean; size_gb: number }>;
+  model_download: { status: string; model: string | null; error: string | null };
 }
 
 export interface UploadResponse {
@@ -70,11 +80,17 @@ export class TranscriptionApiService {
     return this.http.post<{ started: boolean }>('/api/start', {}, { headers: this.headers });
   }
 
-  jobAction(id: string, action: 'pause' | 'resume' | 'cancel'): Observable<{ updated: boolean }> {
+  jobAction(id: string, action: 'pause' | 'resume' | 'cancel' | 'correct' | 'cancel_correction'): Observable<{ updated: boolean }> {
     return this.http.post<{ updated: boolean }>(
       `/api/jobs/${encodeURIComponent(id)}/${action}`,
       {},
       { headers: this.headers },
+    );
+  }
+
+  installCorrectionModel(model: string): Observable<{ started: boolean }> {
+    return this.http.post<{ started: boolean }>(
+      '/api/correction-models/install', { model }, { headers: this.headers },
     );
   }
 

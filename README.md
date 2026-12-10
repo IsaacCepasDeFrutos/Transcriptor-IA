@@ -146,7 +146,30 @@ La aplicación inicia el backend local y abre Angular en el navegador predetermi
 - ✅ **Segmentación Inteligente**: Divide archivos largos automáticamente
 - ✅ **Formatos de Salida**: TXT, SRT, VTT, DOCX, ODT
 - ✅ **Interfaz Angular local**: cola, progreso, pausa/reanudación, cancelación y descarga
+- ✅ **Corrección local**: formato en párrafos y corrección contextual con descarga independiente del original
 - ✅ **Auto-detección**: Selecciona automáticamente CPU o GPU
+
+### Formato y corrección de transcripciones
+
+La corrección se aplica a TXT, DOCX y ODT, automáticamente por defecto o con
+«Dar forma al texto» en la cola. Mantiene el original y ofrece una segunda
+descarga. SRT y VTT no se corrigen ni se modifican. La corrección funciona en
+CPU y puede tardar y consumir varios GB de memoria; su progreso y ETA son
+estimaciones por fragmentos y la cancelación espera al punto de control.
+
+Los instaladores descargan el modelo local recomendado según la memoria física:
+Qwen2.5 0.5B (aprox. 1 GB) o 1.5B (aprox. 3,1 GB con al menos 16 GiB de RAM).
+En configuración se puede seleccionar también 7B (aprox. 15 GB). Al elegir un
+modelo no instalado se solicita confirmación para descargarlo; después funciona
+sin conexión. Las aplicaciones distribuidas ya compiladas requieren descargarlo
+desde configuración si todavía no está instalado. Para ejecutar desde código
+fuente, instala `packaging/requirements-runtime.txt` y descarga el modelo desde
+la interfaz. Guarda la configuración después de cambiar el modelo.
+
+Los modelos pueden cambiar el significado, inventar u omitir detalles. La
+aplicación rechaza algunos cambios sospechosos, pero eso no garantiza fidelidad.
+Revisa siempre la versión corregida frente al original y, cuando sea necesario,
+frente al audio. Si la corrección falla, el original permanece disponible.
 
 La selección de carpetas usa la capacidad `webkitdirectory` disponible en navegadores de escritorio actuales. Si el navegador no ofrece esa capacidad, se pueden arrastrar archivos o seleccionarlos individualmente. Solo se encolan los formatos admitidos cuyo contenido se puede decodificar como audio/vídeo; los demás se omiten o muestran un error.
 

@@ -950,6 +950,7 @@ build_executable() {
         args+=("--add-data=$SCRIPT_DIR/ffmpeg${add_data_sep}ffmpeg")
     fi
     args+=("--add-data=$SCRIPT_DIR/ui/web_dist/browser${add_data_sep}web")
+    args+=("--collect-all=transformers" "--collect-all=tokenizers" "--collect-all=safetensors")
     if [[ -f "$SCRIPT_DIR/.env" ]]; then
         args+=("--add-data=$SCRIPT_DIR/.env${add_data_sep}.")
     fi
@@ -1176,6 +1177,10 @@ main() {
 
     # 8. Whisper
     install_whisper
+
+    section "INSTALANDO CORRECTOR LOCAL"
+    python -m pip install "transformers==4.46.3" --quiet
+    (cd "$SCRIPT_DIR" && python -m transcribe.text_correction --install --data-dir "$CONFIG_DIR")
 
     # 9. FFmpeg
     install_ffmpeg

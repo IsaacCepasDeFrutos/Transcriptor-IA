@@ -162,6 +162,16 @@
           <span>{{ job.progress * 100 | number:'1.0-0' }}%</span>
           <span *ngIf="job.error" class="error">{{ job.error }}</span>
         </div>
+        <div *ngIf="job.correction_status !== 'idle'" role="status">
+          <p class="muted">Corrección: {{ job.correction_message || job.correction_status }}
+            <span *ngIf="job.correction_eta !== null && job.correction_status === 'running'">
+              · Tiempo restante estimado: {{ job.correction_eta | number:'1.0-0' }} s
+            </span>
+          </p>
+          <progress [value]="job.correction_progress" max="1" [attr.aria-label]="'Progreso de corrección de ' + job.name"></progress>
+          <span>{{ job.correction_progress * 100 | number:'1.0-0' }}%</span>
+          <span *ngIf="job.correction_error" class="error"> {{ job.correction_error }}</span>
+        </div>
         <div class="actions job-actions">
           <button *ngIf="job.status === 'running'" type="button" class="secondary" (click)="jobAction(job, 'pause')">Pausar</button>
           <button *ngIf="job.status === 'paused'" type="button" class="secondary" (click)="jobAction(job, 'resume')">Reanudar</button>
@@ -170,6 +180,11 @@
           </button>
           <a *ngIf="job.output_name" class="button" [href]="'/api/jobs/' + job.id + '/output'" [download]="job.output_name">
             Descargar {{ job.output_name }}
+          </a>
+          <button *ngIf="canCorrect(job)" type="button" class="secondary" (click)="jobAction(job, 'correct')">Dar forma al texto</button>
+          <button *ngIf="['queued', 'running'].includes(job.correction_status)" type="button" class="danger" (click)="jobAction(job, 'cancel_correction')">Cancelar corrección</button>
+          <a *ngIf="job.corrected_output_name" class="button" [href]="'/api/jobs/' + job.id + '/corrected-output'" [download]="job.corrected_output_name">
+            Descargar {{ job.corrected_output_name }}
           </a>
         </div>
         <pre *ngIf="job.logs.length" class="logs">{{ job.logs.slice(-4).join('\n') }}</pre>
@@ -270,6 +285,31 @@
             <input id="segments" type="checkbox" [(ngModel)]="settings.segment_videos">
             Segmentar archivos largos
             </label></app-info-tip>
+        </div>
+        <div class="checkbox-setting">
+          <label class="checkbox" for="auto-correct">
+            <input id="auto-correct" type="checkbox" [(ngModel)]="settings.auto_correct">
+            Dar forma y corregir automáticamente
+          </label>
+        </div>
+        <div class="setting">
+          <label for="correction-model">Modelo local de corrección</label>
+          <select id="correction-model" [(ngModel)]="settings.correction_model" (ngModelChange)="selectCorrectionModel($event)">
+            <option value="small">Pequeño · 0,5B · ~1 GB</option>
+            <option value="medium">Mediano · 1,5B · ~3,1 GB</option>
+            <option value="large">Grande · 7B · ~15 GB</option>
+          </select>
+          <p class="muted">
+            {{ state.correction_models[settings.correction_model]?.installed ? 'Modelo instalado' : 'Modelo no instalado' }}.
+            La corrección usa CPU. El modelo grande puede requerir más de 30 GB de RAM.
+            Puede equivocarse; revisa el resultado original.
+          </p>
+          <button *ngIf="!state.correction_models[settings.correction_model]?.installed" type="button" class="secondary"
+            [disabled]="state.model_download.status === 'running'" (click)="selectCorrectionModel(settings.correction_model)">
+            Descargar modelo
+          </button>
+          <p *ngIf="state.model_download.status === 'running'" class="muted">Descargando modelo {{ state.model_download.model }}…</p>
+          <p *ngIf="state.model_download.error" class="error">{{ state.model_download.error }}</p>
         </div>
       </div>
       <div class="actions">

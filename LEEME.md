@@ -52,6 +52,14 @@ Al añadir una carpeta se omiten los formatos no admitidos y se comprueba que ca
 1. **Abre la aplicación** (`TranscriptorIA.exe`, `TranscriptorIA.app` o el lanzador instalado)
 2. **Selecciona archivos o pulsa «Añadir carpeta»** para incluir los medios de una carpeta y sus subcarpetas
 3. **Configura el modelo, idioma y formato** de la transcripción
+
+La corrección local se activa por defecto para TXT, DOCX y ODT. También puedes
+iniciarla con «Dar forma al texto» tras la transcripción y descargar el resultado
+por separado; el original se conserva. Los subtítulos SRT y VTT no se modifican.
+La configuración permite elegir otro modelo: si falta, se pide confirmación para
+descargarlo. La corrección funciona sin conexión después de la descarga, usa CPU
+y puede requerir varios GB de memoria. El modelo puede equivocarse o alterar
+detalles: compara siempre el texto corregido con el original.
 4. **Haz click en "Iniciar cola"**
 5. **Espera** a que termine (el tiempo depende de la duración del archivo)
 6. **Descarga el resultado** desde la fila del trabajo completado

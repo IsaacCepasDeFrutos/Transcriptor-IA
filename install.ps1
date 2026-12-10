@@ -1225,6 +1225,18 @@ function Main {
         
         # 7. Instalar Whisper
         Install-Whisper
+
+        # Motor y modelo local para la correccion de texto
+        Write-Section "INSTALANDO CORRECTOR LOCAL"
+        python -m pip install "transformers==4.46.3" --quiet
+        if ($LASTEXITCODE -ne 0) { throw "No se pudo instalar el motor de correccion." }
+        Push-Location $PSScriptRoot
+        try {
+            python -m transcribe.text_correction --install --data-dir (Join-Path $env:APPDATA "TranscriptorIA")
+            if ($LASTEXITCODE -ne 0) { throw "No se pudo descargar el modelo de correccion." }
+        } finally {
+            Pop-Location
+        }
         
         # 8. Instalar FFmpeg
         Install-FFmpeg
@@ -1396,6 +1408,9 @@ function Build-Executable {
     # Agregar datos necesarios
     $pyInstallerArgs += "--add-data=ffmpeg;ffmpeg"
     $pyInstallerArgs += "--add-data=$PSScriptRoot\ui\web_dist\browser;web"
+    $pyInstallerArgs += "--collect-all=transformers"
+    $pyInstallerArgs += "--collect-all=tokenizers"
+    $pyInstallerArgs += "--collect-all=safetensors"
     
     if (Test-Path ".env") {
         $pyInstallerArgs += "--add-data=.env;."
