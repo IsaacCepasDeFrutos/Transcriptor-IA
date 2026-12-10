@@ -74,6 +74,12 @@ FFmpeg (conversión de audio/video)
 En Windows, el instalador comprueba el entorno virtual y repara los archivos necesarios si está incompleto, sin vaciar su carpeta.
 El corrector instala una versión de Transformers compatible con el Python del
 entorno virtual, también cuando se reutiliza un entorno con Python 3.14.
+Los instaladores retiran `torchvision` del entorno virtual: no es necesario para
+Whisper ni para Qwen y una versión incompatible con PyTorch impide cargar el
+corrector (`operator torchvision::nms does not exist`). Si aparece este error en
+una instalación existente, cierra la aplicación, activa su entorno virtual,
+ejecuta `python -m pip uninstall torchvision` y vuelve a abrirla. No es necesario
+borrar el entorno ni descargar los modelos de nuevo.
 
 ### Opciones Avanzadas
 
