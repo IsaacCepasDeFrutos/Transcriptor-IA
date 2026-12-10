@@ -30,7 +30,24 @@ export interface TranscriptionJob {
   correction_eta: number | null;
   correction_error: string | null;
   correction_message: string;
+  correction_model: string | null;
+  correction_logs: string[];
+  correction_elapsed_seconds: number;
+  correction_has_rejected_changes: boolean;
   corrected_output_name: string | null;
+}
+
+export interface ModelDownload {
+  status: 'idle' | 'running' | 'done' | 'error';
+  phase: 'idle' | 'preparing' | 'downloading' | 'verifying' | 'done' | 'error';
+  model: string | null;
+  error: string | null;
+  message: string;
+  completed_files: number;
+  total_files: number | null;
+  elapsed_seconds: number;
+  inactive_seconds: number;
+  logs: string[];
 }
 
 export interface AppState {
@@ -39,7 +56,7 @@ export interface AppState {
   active_id: string | null;
   warnings?: string[];
   correction_models: Record<string, { installed: boolean; size_gb: number }>;
-  model_download: { status: string; model: string | null; error: string | null };
+  model_download: ModelDownload;
 }
 
 export interface UploadResponse {

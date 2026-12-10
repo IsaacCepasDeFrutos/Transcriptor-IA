@@ -63,7 +63,11 @@ export class AppComponent implements OnInit, OnDestroy {
 
   state: AppState = {
     jobs: [], settings: DEFAULT_SETTINGS, active_id: null,
-    correction_models: {}, model_download: { status: 'idle', model: null, error: null },
+    correction_models: {},
+    model_download: {
+      status: 'idle', phase: 'idle', model: null, error: null, message: '',
+      completed_files: 0, total_files: null, elapsed_seconds: 0, inactive_seconds: 0, logs: [],
+    },
   };
   settings: TranscriptionSettings = { ...DEFAULT_SETTINGS };
   selectedFiles: File[] = [];
@@ -77,6 +81,8 @@ export class AppComponent implements OnInit, OnDestroy {
   uploadProgress = '';
   uploading = false;
   savingSettings = false;
+  requestingCorrectionDownload = false;
+  correctionModelRequestError = '';
   shuttingDown = false;
   draggingFiles = false;
   darkMode = false;
@@ -271,17 +277,54 @@ export class AppComponent implements OnInit, OnDestroy {
     }
   }
 
-  async selectCorrectionModel(model: string): Promise<void> {
+  get correctionDownloadBusy(): boolean {
+    return this.requestingCorrectionDownload || this.state.model_download.status === 'running';
+  }
+
+  get showModelDownload(): boolean {
+    return this.state.model_download.status !== 'idle' &&
+      (this.state.model_download.model === this.settings.correction_model || this.correctionDownloadBusy);
+  }
+
+  correctionModelLabel(model: string | null): string {
+    const labels: Record<string, string> = {
+      small: 'Pequeño · 0,5B', medium: 'Mediano · 1,5B', large: 'Grande · 7B',
+    };
+    return model ? labels[model] ?? model : 'Sin seleccionar';
+  }
+
+  formatDuration(seconds: number): string {
+    const value = Math.max(0, Math.floor(seconds));
+    return value < 60 ? `${value} s` : `${Math.floor(value / 60)} min ${value % 60} s`;
+  }
+
+  correctionStatusLabel(job: TranscriptionJob): string {
+    if (job.correction_status === 'done' && job.correction_has_rejected_changes) return 'Terminada con avisos';
+    const labels: Record<string, string> = {
+      queued: 'En espera', running: 'Corrigiendo', cancelling: 'Cancelando',
+      done: 'Corrección terminada', cancelled: 'Corrección cancelada', error: 'Error de corrección',
+    };
+    return labels[job.correction_status] ?? job.correction_status;
+  }
+
+  trackJob(_index: number, job: TranscriptionJob): string {
+    return job.id;
+  }
+
+  async downloadCorrectionModel(): Promise<void> {
+    if (this.correctionDownloadBusy || this.shuttingDown) return;
+    const model = this.settings.correction_model;
     const info = this.state.correction_models[model];
     if (!info || info.installed) return;
-    if (!window.confirm(`El modelo necesita Internet y aproximadamente ${info.size_gb} GB de disco. ¿Descargarlo ahora?`)) {
-      return;
-    }
+    this.requestingCorrectionDownload = true;
+    this.correctionModelRequestError = '';
     try {
       await firstValueFrom(this.api.installCorrectionModel(model));
       await this.refresh();
     } catch (error: unknown) {
-      this.showNotice(this.errorMessage(error), true);
+      this.correctionModelRequestError = this.errorMessage(error);
+    } finally {
+      this.requestingCorrectionDownload = false;
     }
   }
 

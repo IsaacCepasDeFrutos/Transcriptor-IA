@@ -20,7 +20,7 @@ from transcribe.job import TranscriptionJob, JobStatus
 from transcribe.media import validate_audio_file
 from transcribe.model_manager import QueueModelManager
 from transcribe.settings import PRESETS, OutputFormat, TranscriptStyle, TranscriptionSettings
-from transcribe.text_correction import MODELS, correct_text, install_model, model_directory, model_installed, read_document, recommended_model, write_document
+from transcribe.text_correction import MODELS, correct_text, correction_error_message, install_model, model_directory, model_installed, read_document, recommended_model, write_document
 from ui.event_bus import EventBus, EventType
 
 logger = logging.getLogger(__name__)
@@ -218,7 +218,13 @@ class TranscriptionService:
         self._pending = deque()
         self._queue_started = False
         self._correction_pending = deque()
-        self._model_download = {"status": "idle", "model": None, "error": None}
+        self._model_download = {
+            "status": "idle", "phase": "idle", "model": None, "error": None,
+            "message": "", "completed_files": 0, "total_files": None, "logs": [],
+        }
+        self._download_started_at = None
+        self._download_updated_at = None
+        self._download_finished_at = None
         self._download_thread = None
         self._active_id = None
         self._worker = None
@@ -267,6 +273,9 @@ class TranscriptionService:
                     "correction_status": "idle", "correction_progress": 0.0,
                     "correction_eta": None, "correction_error": None,
                     "corrected_output": None, "correction_cancel": threading.Event(),
+                    "correction_logs": [], "correction_started_at": None,
+                    "correction_finished_at": None,
+                    "correction_has_rejected_changes": False,
                 }
                 self._pending.append(job_id)
             return job_id
@@ -316,25 +325,60 @@ class TranscriptionService:
         if not isinstance(name, str) or name not in MODELS:
             raise ValueError("Modelo de corrección no válido.")
         with self._lock:
-            if self._download_thread and self._download_thread.is_alive():
+            if self._model_download["status"] == "running":
+                if self._model_download["model"] == name:
+                    return
                 raise ValueError("Ya hay un modelo descargándose.")
+            now = time.monotonic()
+            self._download_started_at = self._download_updated_at = now
+            self._download_finished_at = None
+            self._model_download = {
+                "status": "running", "phase": "preparing", "model": name, "error": None,
+                "message": "", "completed_files": 0, "total_files": None, "logs": [],
+            }
             if model_installed(self.data_dir, name):
-                self._model_download = {"status": "done", "model": name, "error": None}
+                self._download_progress("done", 0, None, "El modelo ya está instalado y verificado.")
+                self._model_download["status"] = "done"
+                self._download_finished_at = time.monotonic()
                 return
-            self._model_download = {"status": "running", "model": name, "error": None}
+            self._download_progress("preparing", 0, None, "Preparando la descarga del modelo.")
             self._download_thread = threading.Thread(target=self._download_model, args=(name,), daemon=True)
             self._download_thread.start()
 
+    def _download_progress(self, phase, completed, total, message):
+        with self._lock:
+            download = self._model_download
+            if (
+                phase == download["phase"] and message == download["message"]
+                and (phase != "downloading" or (
+                    completed == download["completed_files"] and total == download["total_files"]
+                ))
+            ):
+                return
+            download.update(phase=phase, message=message)
+            if phase == "downloading":
+                download.update(completed_files=completed, total_files=total)
+            download["logs"].append(f"[{time.strftime('%H:%M:%S')}] {message}")
+            del download["logs"][:-100]
+            self._download_updated_at = time.monotonic()
+            logger.info("Modelo de corrección %s: %s", download["model"], message)
+
     def _download_model(self, name):
         try:
-            install_model(self.data_dir, name)
+            install_model(self.data_dir, name, progress=self._download_progress)
+            if not model_installed(self.data_dir, name):
+                raise RuntimeError("La descarga terminó, pero el modelo no está completo. Puedes reintentarlo.")
         except Exception as exc:
             logger.exception("No se pudo descargar el modelo de corrección")
             with self._lock:
-                self._model_download = {"status": "error", "model": name, "error": str(exc)}
+                self._download_progress("error", 0, None, f"No se pudo instalar el modelo: {exc}")
+                self._model_download.update(status="error", error=str(exc))
+                self._download_finished_at = time.monotonic()
         else:
             with self._lock:
-                self._model_download = {"status": "done", "model": name, "error": None}
+                self._download_progress("done", 0, None, "Modelo instalado y verificado. Listo para usar sin conexión.")
+                self._model_download.update(status="done", error=None)
+                self._download_finished_at = time.monotonic()
 
     def correct(self, job_id):
         with self._lock:
@@ -360,8 +404,18 @@ class TranscriptionService:
         record["correction_progress"] = 0.0
         record["correction_eta"] = None
         record["correction_error"] = None
+        record["correction_has_rejected_changes"] = False
+        record["correction_logs"] = []
+        record["correction_started_at"] = record["correction_finished_at"] = None
+        self._log_correction(record, f"Corrección en cola con el modelo {model}.")
         record["correction_cancel"].clear()
         self._correction_pending.append(record["id"])
+
+    def _log_correction(self, record, message, level=logging.INFO):
+        with self._lock:
+            record["correction_logs"].append(f"[{time.strftime('%H:%M:%S')}] {message}")
+            del record["correction_logs"][:-100]
+            logger.log(level, "Corrección del trabajo %s: %s", record["id"], message)
 
     def cancel_correction(self, job_id):
         with self._lock:
@@ -371,6 +425,7 @@ class TranscriptionService:
             record["correction_cancel"].set()
             record["correction_status"] = "cancelled" if record["correction_status"] == "queued" else "cancelling"
             record["correction_message"] = "Cancelada" if record["correction_status"] == "cancelled" else "Cancelando"
+            self._log_correction(record, "Cancelación solicitada; se aplicará en el siguiente punto de control.")
 
     def _dispatch(self):
         while True:
@@ -389,6 +444,7 @@ class TranscriptionService:
                 record = self._jobs[job_id]
                 if correction:
                     record["correction_status"] = "running"
+                    record["correction_started_at"] = time.monotonic()
                 else:
                     record["status"] = "running"
                     record["message"] = "Iniciando"
@@ -406,13 +462,19 @@ class TranscriptionService:
                     if correction:
                         record["correction_status"] = "error"
                         record["correction_message"] = "Error de corrección"
-                        record["correction_error"] = str(exc)
+                        record["correction_error"] = correction_error_message(exc, record["correction_model"])
+                        if record["correction_error"] != str(exc):
+                            self._log_correction(record, f"Detalle técnico: {type(exc).__name__}: {exc}", logging.ERROR)
+                        self._log_correction(record, f"Error de corrección: {record['correction_error']}", logging.ERROR)
+                        record["correction_eta"] = None
                     else:
                         record["status"] = "error"
                         record["error"] = str(exc)
                         record["message"] = "Error"
             finally:
                 with self._lock:
+                    if correction:
+                        record["correction_finished_at"] = time.monotonic()
                     self._active_id = None
                     self._worker = None
                     record["worker"] = None
@@ -426,16 +488,20 @@ class TranscriptionService:
 
         def progress(value, eta, message):
             with self._lock:
+                if message != record.get("correction_message"):
+                    self._log_correction(record, message)
                 record["correction_progress"] = value
                 record["correction_eta"] = eta
                 record["correction_message"] = message
 
         try:
+            self._log_correction(record, f"Leyendo el documento original. Modelo seleccionado: {name}.")
             text = read_document(record["output"])
             result = correct_text(text, model_directory(self.data_dir, name), progress, record["correction_cancel"].is_set)
             if record["correction_cancel"].is_set():
                 raise InterruptedError("Corrección cancelada.")
             source = record["output"]
+            progress(record["correction_progress"], None, "Guardando el documento; el original se conserva")
             destination = source.with_name(f"{source.stem} - corregido{source.suffix}")
             number = 2
             while destination.exists():
@@ -453,6 +519,7 @@ class TranscriptionService:
                 record["corrected_output"] = destination
                 record["correction_status"] = "done"
                 record["correction_message"] = "Completada"
+                record["correction_has_rejected_changes"] = result.has_rejected_changes
                 if result.has_rejected_changes:
                     record["correction_message"] = (
                         "Completada con aviso: se descartaron cambios dudosos y se conservaron los pasajes originales."
@@ -462,11 +529,13 @@ class TranscriptionService:
                     logger.warning("Se descartaron cambios del corrector en el trabajo web %s", record["id"])
                 record["correction_progress"] = 1.0
                 record["correction_eta"] = 0
+                self._log_correction(record, record["correction_message"])
         except InterruptedError:
             with self._lock:
                 record["correction_status"] = "cancelled"
                 record["correction_message"] = "Cancelada"
                 record["correction_eta"] = None
+                self._log_correction(record, "Corrección cancelada. El original se conserva.")
 
     def _make_worker(self, job):
         if self.worker_factory:
@@ -616,6 +685,16 @@ class TranscriptionService:
 
     def state(self):
         with self._lock:
+            now = time.monotonic()
+            download = dict(self._model_download, logs=list(self._model_download["logs"]))
+            download["elapsed_seconds"] = (
+                (self._download_finished_at if self._download_finished_at is not None else now) - self._download_started_at
+                if self._download_started_at is not None else 0
+            )
+            download["inactive_seconds"] = (
+                now - self._download_updated_at
+                if download["status"] == "running" and self._download_updated_at is not None else 0
+            )
             jobs = []
             for record in self._jobs.values():
                 jobs.append({
@@ -629,10 +708,17 @@ class TranscriptionService:
                     "correction_eta": record["correction_eta"],
                     "correction_error": record["correction_error"],
                     "correction_message": record.get("correction_message", ""),
+                    "correction_model": record.get("correction_model"),
+                    "correction_logs": list(record["correction_logs"]),
+                    "correction_has_rejected_changes": record["correction_has_rejected_changes"],
+                    "correction_elapsed_seconds": (
+                        (record["correction_finished_at"] if record["correction_finished_at"] is not None else now) - record["correction_started_at"]
+                        if record["correction_started_at"] is not None else 0
+                    ),
                     "corrected_output_name": record["corrected_output"].name if record["corrected_output"] else None,
                 })
             return {"jobs": jobs, "settings": dict(self.settings), "active_id": self._active_id,
-                    "warnings": list(self.warnings), "model_download": dict(self._model_download),
+                    "warnings": list(self.warnings), "model_download": download,
                     "correction_models": {name: {"installed": model_installed(self.data_dir, name), "size_gb": model["size_gb"]}
                                           for name, model in MODELS.items()}}
 

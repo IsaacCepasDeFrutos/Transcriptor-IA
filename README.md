@@ -167,12 +167,41 @@ estimaciones por fragmentos y la cancelación espera al punto de control.
 
 Los instaladores descargan el modelo local recomendado según la memoria física:
 Qwen2.5 0.5B (aprox. 1 GB) o 1.5B (aprox. 3,1 GB con al menos 16 GiB de RAM).
-En configuración se puede seleccionar también 7B (aprox. 15 GB). Al elegir un
-modelo no instalado se solicita confirmación para descargarlo; después funciona
-sin conexión. Las aplicaciones distribuidas ya compiladas requieren descargarlo
+En configuración se puede seleccionar también 7B (aprox. 15 GB). Seleccionar un
+modelo no inicia su descarga: pulsa «Descargar modelo» si todavía no está
+instalado; después funciona sin conexión. Las aplicaciones distribuidas ya compiladas requieren descargarlo
 desde configuración si todavía no está instalado. Para ejecutar desde código
 fuente, instala `packaging/requirements-runtime.txt` y descarga el modelo desde
 la interfaz. Guarda la configuración después de cambiar el modelo.
+
+La instalación muestra sus fases (preparación, descarga, verificación y resultado),
+tiempo transcurrido y un registro desplegable con horas. La barra cuenta archivos
+completos, no bytes: un archivo de pesos grande puede tardar sin que avance el
+contador. No se muestra una ETA de descarga inventada. Los fallos permiten
+reintentar y el modelo solo se anuncia disponible después de verificarlo.
+La cola incluye un registro independiente de corrección, el modelo utilizado,
+el fragmento que se procesa y los avisos o errores finales. Mientras se carga
+el modelo o se procesa el primer fragmento, la barra es indeterminada.
+
+Los errores de memoria del corrector se diagnostican en **Windows, Linux y
+macOS**, tanto al cargar el modelo como durante la corrección: `MemoryError`,
+`ENOMEM`, errores nativos de memoria de Windows (incluido **1455**) y errores
+de asignación de los motores (`DefaultCPUAllocator`, `std::bad_alloc`).
+El registro conserva el detalle técnico junto a las recomendaciones:
+
+- **Windows:** liberar memoria y revisar el archivo de paginación y el espacio libre.
+- **Linux:** revisar RAM, swap y límites de memoria del proceso o contenedor.
+- **macOS:** revisar la presión de memoria en Monitor de Actividad y el espacio
+  libre; el sistema administra la memoria virtual automáticamente.
+
+La carga actual usa CPU y float32; Grande (7B) puede superar los 30 GB de memoria.
+Selecciona un modelo más pequeño, guarda la configuración y vuelve a pulsar
+«Dar forma al texto» sobre la transcripción existente. No es necesario volver a
+transcribir ni descargar un modelo ya instalado. La aplicación no cambia el
+modelo ni modifica la paginación o la swap automáticamente. Ampliar la memoria
+virtual no garantiza un rendimiento adecuado. Si el sistema operativo termina
+forzosamente el proceso por falta de memoria (por ejemplo, OOM killer/SIGKILL),
+esa terminación no puede capturarse desde el propio proceso.
 
 Los modelos pueden cambiar el significado, inventar u omitir detalles. La
 aplicación descarta algunos cambios sospechosos, conserva los pasajes originales

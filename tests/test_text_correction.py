@@ -1,4 +1,6 @@
 import io
+import errno
+import json
 from pathlib import Path
 import tempfile
 import threading
@@ -8,7 +10,7 @@ from unittest.mock import patch
 
 from packaging.requirements import Requirement
 
-from transcribe.text_correction import CorrectionResult, install_model, model_installed, read_document, retain_safe_corrections, split_text, validate_correction, write_document
+from transcribe.text_correction import MODELS, CorrectionResult, correction_error_message, install_model, model_installed, read_document, retain_safe_corrections, split_text, validate_correction, write_document
 from ui.event_bus import EventType
 from ui.web import TranscriptionService, _validate_settings
 from tests.test_web import FakeWorker
@@ -27,18 +29,24 @@ class DocumentTests(unittest.TestCase):
 
     def test_model_download_is_reused_and_incomplete_weights_are_rejected(self):
         with tempfile.TemporaryDirectory() as temp:
+            events = []
+
             def download(**kwargs):
                 directory = Path(kwargs["local_dir"])
-                (directory / "config.json").write_text("{}", encoding="utf-8")
-                (directory / "tokenizer.json").write_text("{}", encoding="utf-8")
-                (directory / "model.safetensors").write_bytes(b"weights")
+                with kwargs["tqdm_class"](total=3, disable=True, mininterval=0) as tracker:
+                    for name, content in (("config.json", b"{}"), ("tokenizer.json", b"{}"), ("model.safetensors", b"weights")):
+                        (directory / name).write_bytes(content)
+                        tracker.update(1)
 
             with patch("huggingface_hub.snapshot_download", side_effect=download) as snapshot:
-                directory = install_model(temp, "small")
+                directory = install_model(temp, "small", progress=lambda *event: events.append(event))
                 self.assertTrue(model_installed(temp, "small"))
                 install_model(temp, "small")
                 self.assertEqual(snapshot.call_count, 1)
                 self.assertFalse(snapshot.call_args.kwargs["token"])
+            self.assertEqual(events[0][0], "preparing")
+            self.assertIn(("downloading", 3, 3), [event[:3] for event in events])
+            self.assertEqual([event[0] for event in events[-2:]], ["verifying", "done"])
             (directory / "model.safetensors").unlink()
             self.assertFalse(model_installed(temp, "small"))
 
@@ -152,6 +160,157 @@ class DocumentTests(unittest.TestCase):
             _validate_settings({"auto_correct": "yes"})
 
 
+class ModelDownloadTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.service = TranscriptionService(self.temp.name)
+
+    def tearDown(self):
+        self.service.close()
+        self.temp.cleanup()
+
+    def write_model(self, data_dir, name):
+        directory = Path(data_dir) / "correction_models" / name
+        directory.mkdir(parents=True, exist_ok=True)
+        for file in ("config.json", "tokenizer.json", "model.safetensors"):
+            (directory / file).write_bytes(b"test")
+        (directory / "installed.json").write_text(json.dumps({"revision": MODELS[name]["revision"]}), encoding="utf-8")
+
+    def join_download(self):
+        self.service._download_thread.join(5)
+        self.assertFalse(self.service._download_thread.is_alive())
+        return self.service.state()["model_download"]
+
+    def test_live_progress_duplicate_request_and_verified_completion(self):
+        started = threading.Event()
+        release = threading.Event()
+
+        def download(data_dir, name, progress):
+            progress("downloading", 1, 3, "Un archivo completado.")
+            started.set()
+            if not release.wait(5):
+                raise TimeoutError("La prueba no libero la descarga.")
+            self.write_model(data_dir, name)
+            progress("verifying", 0, None, "Verificando archivos.")
+
+        with patch("ui.web.install_model", side_effect=download) as install:
+            self.service.install_correction_model("small")
+            try:
+                self.assertTrue(started.wait(5))
+                snapshot = self.service.state()["model_download"]
+                self.assertEqual((snapshot["status"], snapshot["phase"]), ("running", "downloading"))
+                self.assertEqual((snapshot["completed_files"], snapshot["total_files"]), (1, 3))
+                self.assertGreaterEqual(snapshot["elapsed_seconds"], 0)
+                self.service.install_correction_model("small")
+                with self.assertRaisesRegex(ValueError, "Ya hay"):
+                    self.service.install_correction_model("medium")
+                self.assertEqual(install.call_count, 1)
+            finally:
+                release.set()
+                finished = self.join_download()
+        self.assertEqual(finished["status"], "done")
+        self.assertTrue(self.service.state()["correction_models"]["small"]["installed"])
+        self.assertEqual(len(snapshot["logs"]), 2)
+        self.assertIn("verificado", finished["message"])
+        self.assertGreater(len(finished["logs"]), len(snapshot["logs"]))
+        self.assertEqual(finished["elapsed_seconds"], self.service.state()["model_download"]["elapsed_seconds"])
+        with patch("ui.web.install_model") as install:
+            self.service.install_correction_model("small")
+            install.assert_not_called()
+        self.assertEqual(self.service.state()["model_download"]["status"], "done")
+
+    def test_error_is_visible_and_retry_clears_previous_failure(self):
+        with patch("ui.web.install_model", side_effect=OSError("Sin espacio en disco")):
+            self.service.install_correction_model("small")
+            failed = self.join_download()
+        self.assertEqual(failed["status"], "error")
+        self.assertIn("Sin espacio", failed["error"])
+        self.assertTrue(any("Sin espacio" in line for line in failed["logs"]))
+        self.assertFalse(self.service.state()["correction_models"]["small"]["installed"])
+
+        def retry(data_dir, name, progress):
+            self.write_model(data_dir, name)
+
+        with patch("ui.web.install_model", side_effect=retry):
+            self.service.install_correction_model("small")
+            finished = self.join_download()
+        self.assertEqual(finished["status"], "done")
+        self.assertIsNone(finished["error"])
+        self.assertFalse(any("Sin espacio" in line for line in finished["logs"]))
+
+    def test_incomplete_download_never_reports_success(self):
+        with patch("huggingface_hub.snapshot_download"):
+            self.service.install_correction_model("small")
+            failed = self.join_download()
+        self.assertEqual(failed["status"], "error")
+        self.assertIn("incompleta", failed["error"])
+        directory = Path(self.temp.name) / "correction_models" / "small"
+        self.assertFalse((directory / "installed.json").exists())
+
+
+class CorrectionMemoryTests(unittest.TestCase):
+    def test_native_memory_failures_have_platform_specific_advice(self):
+        for platform, label, advice in (
+            ("win32", "Windows", "archivo de paginación"),
+            ("linux", "Linux", "swap"),
+            ("darwin", "macOS", "Monitor de Actividad"),
+        ):
+            for error in (MemoryError(), OSError(errno.ENOMEM, "Cannot allocate memory")):
+                with self.subTest(platform=platform, error=type(error).__name__):
+                    message = correction_error_message(error, "large", platform)
+                    self.assertIn(label, message)
+                    self.assertIn(advice, message)
+                    self.assertIn("Mediano", message)
+                    self.assertIn("original sigue disponible", message)
+
+    def test_wrapped_runtime_allocation_errors_are_recognized(self):
+        native_windows = OSError("No se pudo reservar memoria.")
+        native_windows.winerror = 1455
+        for platform, error in (
+            ("win32", native_windows),
+            ("win32", RuntimeError("No hay memoria (os error 1455)")),
+            ("win32", RuntimeError("[WinError 8] Not enough memory resources")),
+            ("win32", RuntimeError("No hay memoria (os error 14)")),
+            ("linux", RuntimeError("mmap failed (os error 12)")),
+            ("linux", RuntimeError("DefaultCPUAllocator: can't allocate memory: you tried to allocate 100 bytes")),
+            ("linux", RuntimeError("DefaultCPUAllocator: not enough memory: you tried to allocate 100 bytes")),
+            ("darwin", RuntimeError("std::bad_alloc")),
+            ("darwin", RuntimeError("MPS backend out of memory")),
+        ):
+            with self.subTest(platform=platform, error=str(error)):
+                self.assertIn("memoria disponible", correction_error_message(error, "large", platform))
+
+    def test_other_errors_keep_their_original_diagnostic(self):
+        for platform, error in (
+            ("linux", OSError(errno.ENOSPC, "No space left on device")),
+            ("linux", OSError(errno.ENOENT, "out of memory.txt")),
+            ("linux", OSError(errno.ENOSPC, "Cache path: (os error 12)")),
+            ("win32", FileNotFoundError(errno.ENOENT, "Missing file: WinError 8.txt")),
+            ("darwin", PermissionError(errno.EACCES, "Permission denied")),
+            ("linux", RuntimeError("Exec format error (os error 8)")),
+            ("win32", RuntimeError("Invalid access (os error 12)")),
+            ("win32", RuntimeError("No se pudo cargar modelo1455")),
+        ):
+            with self.subTest(platform=platform, error=str(error)):
+                self.assertEqual(correction_error_message(error, "large", platform), str(error))
+
+    def test_memory_cause_is_recognized_but_suppressed_context_is_not(self):
+        wrapped = RuntimeError("No se pudieron cargar los pesos.")
+        wrapped.__cause__ = OSError(errno.ENOMEM, "Cannot allocate memory")
+        self.assertIn("swap", correction_error_message(wrapped, "large", "linux"))
+        unrelated = ValueError("Configuración incorrecta")
+        unrelated.__context__ = MemoryError()
+        unrelated.__suppress_context__ = True
+        self.assertEqual(correction_error_message(unrelated, "large", "linux"), str(unrelated))
+
+    def test_recommendation_does_not_suggest_a_larger_model(self):
+        message = correction_error_message(MemoryError(), "medium", "linux")
+        self.assertIn("Selecciona Pequeño", message)
+        self.assertNotIn("Mediano", message)
+        message = correction_error_message(MemoryError(), "small", "darwin")
+        self.assertNotIn("Selecciona", message)
+
+
 class CorrectionQueueTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -186,6 +345,9 @@ class CorrectionQueueTests(unittest.TestCase):
             job = self.wait_for(job_id, lambda item: item["correction_status"] in {"done", "error"})
         self.assertEqual(job["correction_status"], "done")
         self.assertEqual(job["correction_message"], "Completada")
+        self.assertTrue(any("Leyendo" in line for line in job["correction_logs"]))
+        self.assertTrue(any("Guardando" in line for line in job["correction_logs"]))
+        self.assertFalse(job["correction_has_rejected_changes"])
         self.assertEqual(self.service.output_path(job_id).read_text(encoding="utf-8"), "local transcript")
         self.assertEqual(
             self.service.output_path(job_id, corrected=True).read_text(encoding="utf-8"),
@@ -200,9 +362,36 @@ class CorrectionQueueTests(unittest.TestCase):
             self.service.start_queue()
             job = self.wait_for(job_id, lambda item: item["correction_status"] == "error")
         self.assertIn("fallo del modelo", job["correction_error"])
+        self.assertTrue(any("fallo del modelo" in line for line in job["correction_logs"]))
         self.assertEqual(self.service.output_path(job_id).read_text(encoding="utf-8"), "local transcript")
         with self.assertRaises(ValueError):
             self.service.output_path(job_id, corrected=True)
+
+    def test_memory_failure_has_actionable_diagnostic(self):
+        self.service.set_settings({"correction_model": "large"})
+        for error in (
+            OSError(errno.ENOMEM, "Cannot allocate memory"),
+            MemoryError(),
+        ):
+            with self.subTest(error=type(error).__name__):
+                job_id = self.add_job(f"memory-{type(error).__name__}.wav")
+                with patch("ui.web.model_installed", return_value=True), patch(
+                    "ui.web.correct_text", side_effect=error
+                ):
+                    self.service.start_queue()
+                    job = self.wait_for(
+                        job_id,
+                        lambda item: item["correction_status"] == "error" and self.service.state()["active_id"] is None,
+                    )
+                self.assertIn("memoria disponible", job["correction_error"])
+                self.assertIn("float32", job["correction_error"])
+                self.assertIn("Mediano", job["correction_error"])
+                self.assertTrue(any("memoria disponible" in line for line in job["correction_logs"]))
+                self.assertTrue(any("Detalle técnico" in line for line in job["correction_logs"]))
+                self.assertEqual(self.service.settings["correction_model"], "large")
+                self.assertEqual(self.service.output_path(job_id).read_text(encoding="utf-8"), "local transcript")
+                with self.assertRaises(ValueError):
+                    self.service.output_path(job_id, corrected=True)
 
     def test_manual_correction_does_not_start_unstarted_transcription_queue(self):
         self.service.set_settings({"auto_correct": False})
@@ -267,6 +456,7 @@ class CorrectionQueueTests(unittest.TestCase):
             self.service.start_queue()
             job = self.wait_for(job_id, lambda item: item["correction_status"] == "done")
         self.assertIn("aviso", job["correction_message"])
+        self.assertTrue(job["correction_has_rejected_changes"])
         self.assertIsNone(job["correction_error"])
         self.assertEqual(self.service.output_path(job_id, corrected=True).read_text(encoding="utf-8"), "Texto con pasajes originales.")
         self.assertEqual(self.service.output_path(job_id).read_text(encoding="utf-8"), "local transcript")

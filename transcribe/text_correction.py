@@ -4,6 +4,7 @@ import argparse
 import ctypes
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+import errno
 import json
 import os
 from pathlib import Path
@@ -57,6 +58,78 @@ def recommended_model():
     return "medium" if memory >= 16 * 1024**3 else "small"
 
 
+def correction_error_message(error: BaseException, model: str, platform=None) -> str:
+    platform = sys.platform if platform is None else platform
+    current = error
+    visited = set()
+    windows_code = None
+    while current is not None and id(current) not in visited:
+        visited.add(id(current))
+        message = str(current)
+        native_code = getattr(current, "winerror", None)
+        if native_code in {8, 14, 1455}:
+            windows_code = native_code
+            break
+        if isinstance(current, MemoryError) or (
+            isinstance(current, OSError) and current.errno == errno.ENOMEM
+        ):
+            break
+        has_os_error_code = isinstance(current, OSError) and (
+            current.errno is not None or native_code is not None
+        )
+        if not has_os_error_code and platform == "win32":
+            match = re.search(r"\b(?:os error|winerror)\s+(8|14|1455)\b", message, re.IGNORECASE)
+            if match:
+                windows_code = int(match.group(1))
+                break
+        elif not has_os_error_code and platform in {"linux", "darwin"} and re.search(
+            r"\bos error\s+12\b", message, re.IGNORECASE
+        ):
+            break
+        if not isinstance(current, OSError) and re.search(
+            r"\bstd::bad_alloc\b|"
+            r"\bDefaultCPUAllocator:\s*(?:not enough memory|can(?:not|'t) allocate memory)\b|"
+            r"^(?:out of memory|not enough memory|can(?:not|'t) allocate memory|MPS backend out of memory)\b",
+            message, re.IGNORECASE,
+        ):
+            break
+        current = current.__cause__ if current.__cause__ is not None else (
+            None if current.__suppress_context__ else current.__context__
+        )
+    else:
+        return str(error)
+
+    system, advice = {
+        "win32": (
+            "Windows",
+            "Cierra otras aplicaciones y revisa el archivo de paginación (memoria virtual) y el espacio en disco.",
+        ),
+        "linux": (
+            "Linux",
+            "Libera RAM y revisa la swap y los límites de memoria del proceso o contenedor.",
+        ),
+        "darwin": (
+            "macOS",
+            "Cierra otras aplicaciones y revisa la presión de memoria en Monitor de Actividad y el espacio libre. "
+            "macOS administra la memoria virtual automáticamente.",
+        ),
+    }.get(platform, ("El sistema", "Cierra otras aplicaciones y revisa la memoria disponible y el espacio libre."))
+    model_advice = ""
+    if model == "large":
+        model_advice = (
+            "Grande (7B) se carga en CPU con float32 y puede superar los 30 GB de memoria. "
+            "Selecciona Mediano o Pequeño y guarda la configuración. "
+        )
+    elif model == "medium":
+        model_advice = "Selecciona Pequeño y guarda la configuración para reducir el consumo de memoria. "
+    code = f" (error {windows_code})" if windows_code is not None else ""
+    return (
+        f"{system}: no hay suficiente memoria disponible para completar la corrección{code}. "
+        f"{model_advice}{advice} Después reintenta «Dar forma al texto». "
+        "La transcripción original sigue disponible; no hace falta repetirla ni volver a descargar el modelo instalado."
+    )
+
+
 def model_directory(data_dir, name):
     if name not in MODELS:
         raise ValueError("Modelo de corrección no válido.")
@@ -87,13 +160,38 @@ def model_installed(data_dir, name):
     return weights.is_file() and weights.stat().st_size > 0
 
 
-def install_model(data_dir, name):
+def install_model(data_dir, name, progress=None):
     from huggingface_hub import snapshot_download
+
+    def report(phase, completed=0, total=None, message=""):
+        if progress is not None:
+            progress(phase, completed, total, message)
 
     directory = model_directory(data_dir, name)
     if model_installed(data_dir, name):
+        report("done", message="El modelo ya está instalado y verificado.")
         return directory
+    report("preparing", message="Conectando con Hugging Face y consultando los archivos del modelo.")
     directory.mkdir(parents=True, exist_ok=True)
+    options = {}
+    if progress is not None:
+        from tqdm.auto import tqdm
+
+        class DownloadProgress(tqdm):
+            def __init__(self, *args, **kwargs):
+                kwargs["disable"] = False
+                super().__init__(*args, **kwargs)
+
+            def display(self, msg=None, pos=None):
+                completed = int(self.n)
+                total = int(self.total) if self.total is not None else None
+                message = (
+                    f"Descargando archivos: {completed} de {total} completados."
+                    if total is not None else "Descargando archivos del modelo."
+                )
+                report("downloading", completed, total, message)
+
+        options["tqdm_class"] = DownloadProgress
     snapshot_download(
         repo_id=MODELS[name]["repo"],
         revision=MODELS[name]["revision"],
@@ -103,12 +201,15 @@ def install_model(data_dir, name):
             "*.json", "*.safetensors", "merges.txt", "vocab.json",
             "tokenizer.model", "LICENSE",
         ],
+        **options,
     )
+    report("verifying", message="Descarga recibida. Verificando los archivos y los pesos del modelo.")
     marker = directory / "installed.json"
     marker.write_text(json.dumps({"revision": MODELS[name]["revision"]}), encoding="utf-8")
     if not model_installed(data_dir, name):
         marker.unlink(missing_ok=True)
         raise RuntimeError("La descarga del modelo de corrección está incompleta.")
+    report("done", message="Modelo instalado y verificado. Listo para usar sin conexión.")
     return directory
 
 
@@ -312,6 +413,7 @@ def correct_text(text, directory, progress, cancelled) -> CorrectionResult:
         raise InterruptedError("Corrección cancelada.")
     progress(0.0, None, "Cargando modelo de corrección")
     tokenizer = AutoTokenizer.from_pretrained(str(directory), local_files_only=True, trust_remote_code=False)
+    progress(0.0, None, "Cargando los pesos del modelo en CPU; puede tardar varios minutos")
     model = AutoModelForCausalLM.from_pretrained(
         str(directory), local_files_only=True, trust_remote_code=False,
         use_safetensors=True, torch_dtype=torch.float32,
@@ -324,6 +426,9 @@ def correct_text(text, directory, progress, cancelled) -> CorrectionResult:
     for index, source in enumerate(chunks):
         if cancelled():
             raise InterruptedError("Corrección cancelada.")
+        elapsed = time.monotonic() - started
+        eta = elapsed * (len(chunks) - index) / index if index else None
+        progress(index / len(chunks), eta, f"Corrigiendo fragmento {index + 1} de {len(chunks)}")
         messages = [
             {"role": "system", "content": (
                 "Corrige únicamente errores ortográficos evidentes y añade párrafos. Mantén todas "
@@ -348,6 +453,7 @@ def correct_text(text, directory, progress, cancelled) -> CorrectionResult:
         corrected = tokenizer.decode(generated, skip_special_tokens=True).strip()
         if not corrected:
             raise RuntimeError("El modelo devolvió un fragmento vacío.")
+        progress(index / len(chunks), eta, f"Validando fragmento {index + 1} de {len(chunks)}")
         correction = retain_safe_corrections(source, corrected)
         has_rejected_changes = has_rejected_changes or correction.has_rejected_changes
         output.append(correction.text)
