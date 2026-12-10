@@ -72,6 +72,8 @@ FFmpeg (conversión de audio/video)
 ```
 
 En Windows, el instalador comprueba el entorno virtual y repara los archivos necesarios si está incompleto, sin vaciar su carpeta.
+El corrector instala una versión de Transformers compatible con el Python del
+entorno virtual, también cuando se reutiliza un entorno con Python 3.14.
 
 ### Opciones Avanzadas
 

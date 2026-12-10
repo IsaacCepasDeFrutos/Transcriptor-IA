@@ -6,6 +6,8 @@ import time
 import unittest
 from unittest.mock import patch
 
+from packaging.requirements import Requirement
+
 from transcribe.text_correction import install_model, model_installed, read_document, split_text, validate_correction, write_document
 from ui.event_bus import EventType
 from ui.web import TranscriptionService, _validate_settings
@@ -13,6 +15,16 @@ from tests.test_web import FakeWorker
 
 
 class DocumentTests(unittest.TestCase):
+    def test_correction_dependencies_select_one_compatible_version_per_python(self):
+        manifest = Path(__file__).resolve().parents[1] / "packaging" / "requirements-correction.txt"
+        requirements = [Requirement(line) for line in manifest.read_text(encoding="utf-8").splitlines() if line.strip()]
+        for version, expected in (("3.8", "4.46.3"), ("3.13", "4.46.3"), ("3.14", "4.57.6")):
+            with self.subTest(python=version):
+                selected = [requirement for requirement in requirements if requirement.marker.evaluate({"python_version": version})]
+                self.assertEqual(len(selected), 1)
+                self.assertEqual(selected[0].name, "transformers")
+                self.assertTrue(selected[0].specifier.contains(expected))
+
     def test_model_download_is_reused_and_incomplete_weights_are_rejected(self):
         with tempfile.TemporaryDirectory() as temp:
             def download(**kwargs):

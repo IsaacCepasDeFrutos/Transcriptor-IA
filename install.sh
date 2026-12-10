@@ -1179,7 +1179,7 @@ main() {
     install_whisper
 
     section "INSTALANDO CORRECTOR LOCAL"
-    python -m pip install "transformers==4.46.3" --quiet
+    python -m pip install -r "$SCRIPT_DIR/packaging/requirements-correction.txt" --quiet
     (cd "$SCRIPT_DIR" && python -m transcribe.text_correction --install --data-dir "$CONFIG_DIR")
 
     # 9. FFmpeg

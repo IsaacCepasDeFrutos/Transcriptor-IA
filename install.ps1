@@ -1228,7 +1228,7 @@ function Main {
 
         # Motor y modelo local para la correccion de texto
         Write-Section "INSTALANDO CORRECTOR LOCAL"
-        python -m pip install "transformers==4.46.3" --quiet
+        python -m pip install -r (Join-Path $PSScriptRoot "packaging\requirements-correction.txt") --quiet
         if ($LASTEXITCODE -ne 0) { throw "No se pudo instalar el motor de correccion." }
         Push-Location $PSScriptRoot
         try {
