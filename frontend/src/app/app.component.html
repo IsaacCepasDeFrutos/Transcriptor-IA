@@ -332,7 +332,7 @@
           <p class="model-availability" [class.available]="state.correction_models[settings.correction_model]?.installed" role="status">
             {{ !state.correction_models[settings.correction_model] ? 'Consultando disponibilidad…' :
               state.correction_models[settings.correction_model].installed ? '✓ Instalado y listo para usar sin conexión' :
-              correctionDownloadBusy ? 'Instalación en curso; espera a que se verifiquen los archivos' : 'Pendiente de descargar (no es un error)' }}
+              correctionDownloadBusy ? 'Instalación en curso; espera a que se verifiquen los archivos' : 'Pendiente de descargar' }}
           </p>
           <button *ngIf="state.correction_models[settings.correction_model]?.removable" type="button" class="secondary"
             [disabled]="modelRemovalBlocked" (click)="uninstallModel('correction')">
