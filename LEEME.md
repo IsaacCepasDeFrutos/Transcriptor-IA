@@ -1,13 +1,27 @@
-# Transcriptor IA
+# 🎙️ Transcriptor IA
 
 Convierte audio y vídeo en texto con Whisper. La transcripción y la corrección
 se ejecutan en tu equipo: el audio y el texto no se envían a un servicio de IA.
 La descarga de la aplicación, las dependencias y los modelos requiere Internet;
 una vez instalados los modelos elegidos, el procesamiento funciona sin conexión.
 
-## Instalar y abrir
+> [!IMPORTANT]
+> 🔒 **Privacidad:** tus archivos se procesan en este equipo. Internet solo es
+> necesario para instalar la aplicación y descargar los modelos.
 
-### 1. Descarga el proyecto
+## 🧭 Encuentra lo que buscas
+
+- 🚀 [Instalar y abrir](#instalacion)
+- 🎧 [Transcribir audio o vídeo](#transcribir)
+- ✍️ [Corregir una transcripción](#correccion)
+- 🔒 [Archivos y privacidad](#archivos)
+- 🛠️ [Solucionar problemas](#problemas)
+- 👩‍💻 [Guía de desarrollo](README.md)
+
+<a id="instalacion"></a>
+## 🚀 Instalar y abrir
+
+### 1️⃣ Descarga el proyecto
 
 Abre el [repositorio de Transcriptor IA](https://github.com/IsaacCepasDeFrutos/Transcriptor-IA),
 pulsa **Code → Download ZIP** y extrae el archivo en una carpeta de tu equipo.
@@ -17,13 +31,13 @@ También puedes clonarlo con Git:
 git clone https://github.com/IsaacCepasDeFrutos/Transcriptor-IA.git
 ```
 
-### 2. Ejecuta el instalador de tu sistema
+### 2️⃣ Ejecuta el instalador de tu sistema
 
-**Windows:** abre la carpeta extraída y ejecuta `INSTALAR.bat` con doble clic.
+**🪟 Windows:** abre la carpeta extraída y ejecuta `INSTALAR.bat` con doble clic.
 Cuando termine, abre el acceso directo `Transcriptor IA.lnk` o ejecuta
 `EJECUTAR.bat` desde esa carpeta.
 
-**Linux y macOS:** abre una terminal en la carpeta extraída y ejecuta:
+**🐧 Linux y 🍎 macOS:** abre una terminal en la carpeta extraída y ejecuta:
 
 ```bash
 bash INSTALAR.sh
@@ -43,7 +57,8 @@ este equipo.
 
 Para desarrollo y otras opciones de compilación consulta [README.md](README.md).
 
-## Transcribir
+<a id="transcribir"></a>
+## 🎧 Transcribir
 
 1. Abre Transcriptor IA. Elige **Seleccionar archivos**, **Añadir carpeta** o
    arrastra los archivos; después pulsa **Añadir a la cola**.
@@ -70,11 +85,16 @@ en vez de inventar tiempos. Segmentar archivos largos crea fragmentos de hasta
 60 segundos: ofrece más puntos de control, pero puede perder contexto y no
 garantiza mayor velocidad.
 
-## Corrección de texto
+<a id="correccion"></a>
+## ✍️ Corrección de texto
 
 La corrección local está activada por defecto para TXT, DOCX y ODT. También
 puedes usar **Dar forma al texto** después de transcribir. Genera un documento
 separado y conserva el original; no modifica SRT ni VTT.
+
+> [!WARNING]
+> La corrección puede cambiar u omitir detalles. Revisa siempre el resultado
+> frente al original y, si hace falta, frente al audio.
 
 Si el modelo seleccionado no está instalado, pulsa **Descargar modelo** en
 Configuración; seleccionarlo por sí solo no inicia la descarga. El modelo
@@ -88,7 +108,8 @@ muestra un aviso cuando conserva pasajes originales. **No garantiza que el
 resultado sea fiel**: revisa el texto corregido frente al original y, si es
 necesario, frente al audio.
 
-## Archivos y privacidad
+<a id="archivos"></a>
+## 🔒 Archivos y privacidad
 
 La aplicación guarda configuración, registros, modelos de corrección y
 transcripciones en el directorio de datos:
@@ -111,7 +132,8 @@ En Configuración puedes desinstalar modelos concretos sin borrar transcripcione
 Los scripts de desinstalación del proyecto pueden eliminar datos de usuario:
 haz una copia de tus transcripciones antes de ejecutarlos y revisa sus mensajes.
 
-## Problemas frecuentes
+<a id="problemas"></a>
+## 🛠️ Problemas frecuentes
 
 - **El modelo no está disponible:** conecta Internet para la primera descarga.
   Whisper se descarga al transcribir; el modelo de corrección se descarga desde

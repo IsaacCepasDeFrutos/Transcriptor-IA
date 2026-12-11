@@ -1,11 +1,33 @@
-# Transcriptor IA - Documentación para Desarrolladores
+# 🎙️ Transcriptor IA · Guía para desarrolladores
 
 **Transcripción local con OpenAI Whisper y corrección opcional con Qwen**
 
-> **📖 Para usuarios finales:** Ver [LEEME.md](LEEME.md)
+> [!TIP]
+> 👋 **¿Solo quieres usar la aplicación?** Ve directamente a la
+> [guía de instalación para usuarios](LEEME.md).
 
 ---
 
+## 🧭 Navegación rápida
+
+- 🏗️ [Arquitectura](#arquitectura)
+- 🚀 [Instalación y ejecución](#instalacion)
+- ✨ [Características](#caracteristicas)
+- 📦 [Qué hace el instalador](#instalador)
+- 🧠 [Modelos Whisper](#modelos)
+- 📁 [Archivos y privacidad](#archivos)
+- ✅ [Requisitos](#requisitos)
+- 🛠️ [Solución de problemas y pruebas](#problemas)
+- 📊 [Rendimiento y benchmarks](#rendimiento)
+- 🔗 [Enlaces útiles](#enlaces)
+
+> [!NOTE]
+> 🟢 **Procesamiento:** local, en tu equipo.
+>
+> 🌐 **Instalación y modelos:** requieren conexión para descargar dependencias
+> y pesos; después, los modelos instalados se pueden usar sin conexión.
+
+<a id="arquitectura"></a>
 ## 📐 Arquitectura del Proyecto
 
 ### Estructura de Carpetas
@@ -53,6 +75,7 @@ Corrector local opcional (transcribe/text_correction.py) → copia corregida
 
 ---
 
+<a id="instalacion"></a>
 ## 🚀 Instalación para Desarrollo
 
 ### Instalación con los lanzadores
@@ -105,7 +128,7 @@ Los instaladores compilan la interfaz si hace falta; las aplicaciones empaquetad
 
 La aplicación analiza la duración y la pista de audio con `ffprobe`, sin decodificar el archivo completo al añadirlo. Si ejecutas desde código fuente, instala FFmpeg con `ffprobe`; las compilaciones de `packaging/build_native.py` incluyen ambos. Las compilaciones locales mediante los instaladores solo empaquetan FFmpeg si se encuentra en la carpeta local `ffmpeg/`; en caso contrario necesitan los binarios en el sistema. Los errores que solo aparecen al decodificar el contenido se notifican durante la transcripción.
 
-### Crear la aplicación nativa
+### 🏗️ Crear la aplicación nativa
 
 El workflow manual **Native application builds** compila en runners de GitHub
 para Windows x64, macOS Intel, macOS Apple Silicon y Linux x86_64, y ejecuta
@@ -135,7 +158,7 @@ certificados de firma ni notarización.
 
 La aplicación inicia el backend local y abre Angular en el navegador predeterminado. El selector de sol y luna cambia entre modo claro y oscuro; la preferencia se guarda en el navegador. **Cerrar aplicación** detiene el servicio y cancela el trabajo activo de forma segura. Al cerrar la última pestaña con la X, el backend se detiene cuando expira el heartbeat, normalmente en unos 6 minutos. Una suspensión excepcionalmente larga del navegador puede retrasar o provocar esa detección.
 
-### Compilación heredada de Windows
+### 🪟 Compilación heredada de Windows
 
 ```powershell
 # Instalar y compilar en un solo paso
@@ -153,6 +176,7 @@ La aplicación inicia el backend local y abre Angular en el navegador predetermi
 
 ---
 
+<a id="caracteristicas"></a>
 ## ✨ Características
 
 - ✅ **Transcripción Local**: Sin enviar datos a la nube
@@ -165,7 +189,12 @@ La aplicación inicia el backend local y abre Angular en el navegador predetermi
 - ✅ **Corrección local**: corrección contextual con descarga independiente del original
 - ✅ **Auto-detección**: Selecciona automáticamente CPU o GPU
 
-### Formato y corrección de transcripciones
+### ✍️ Formato y corrección de transcripciones
+
+> [!WARNING]
+> La corrección puede cambiar u omitir detalles. Conserva el original y revisa
+> siempre el texto corregido frente a la transcripción original y, si hace
+> falta, frente al audio.
 
 La corrección se aplica a TXT, DOCX y ODT, automáticamente por defecto o con
 «Dar forma al texto» en la cola. Mantiene el original y ofrece una segunda
@@ -236,7 +265,8 @@ frente al audio. Si la corrección falla, el original permanece disponible.
 
 La selección de carpetas usa la capacidad `webkitdirectory` disponible en navegadores de escritorio actuales. Si el navegador no ofrece esa capacidad, se pueden arrastrar archivos o seleccionarlos individualmente. Se comprueba la extensión y la existencia de una pista de audio con metadatos válidos; errores que solo aparecen al decodificar se notifican durante la transcripción.
 
-## 📦 ¿Qué Hace el Instalador?
+<a id="instalador"></a>
+## 📦 ¿Qué hace el instalador?
 
 1. Prepara la interfaz Angular cuando es necesario.
 2. Detecta el hardware y configura Python, PyTorch, Whisper y el modelo sugerido.
@@ -249,14 +279,16 @@ La selección de carpetas usa la capacidad `webkitdirectory` disponible en naveg
 La selección del modelo es orientativa, no una garantía de que sea óptimo.
 Si falta una herramienta o falla una descarga, el instalador informa del error.
 
-## 🎯 Modelos Whisper Disponibles
+<a id="modelos"></a>
+## 🧠 Modelos Whisper disponibles
 
 Se ofrecen `tiny`, `base`, `small`, `medium` y `large` (Whisper large-v3).
 Los modelos más grandes suelen requerir más memoria y tardar más; la precisión
 depende del idioma y del audio. Los perfiles de la interfaz son orientativos,
 no una garantía de velocidad ni calidad para un equipo determinado.
 
-## 📁 Ubicación de archivos
+<a id="archivos"></a>
+## 📁 Archivos y privacidad
 
 | Sistema | Directorio de datos |
 |---|---|
@@ -271,7 +303,8 @@ interrupción forzosa puede impedirlo. El instalador escribe `install.log` en el
 proyecto y, en Linux/macOS, indica una ruta alternativa si no puede hacerlo.
 El navegador puede guardar copias adicionales en su carpeta de descargas.
 
-## Requisitos
+<a id="requisitos"></a>
+## ✅ Requisitos
 
 - Los artefactos nativos del workflow cubren Windows x64, macOS Intel/Apple
   Silicon y Linux x86_64; Linux necesita glibc 2.35 o posterior.
@@ -285,7 +318,8 @@ El navegador puede guardar copias adicionales en su carpeta de descargas.
 
 ---
 
-## 🐛 Solución de Problemas para Desarrolladores
+<a id="problemas"></a>
+## 🛠️ Solución de problemas para desarrolladores
 
 - **FFmpeg/ffprobe no encontrados:** comprueba ambos binarios y su disponibilidad
   en `PATH` o en los recursos locales. Revisa `app.log` e `install.log`.
@@ -300,7 +334,7 @@ Los desinstaladores pueden borrar el directorio de datos, incluidas las
 transcripciones. Haz una copia antes de usarlos; no es necesario borrar todos
 los modelos para diagnosticar un modelo concreto.
 
-### Pruebas
+### 🧪 Pruebas
 
 Con el entorno del proyecto preparado:
 
@@ -312,7 +346,8 @@ Los scripts de pruebas específicos de instaladores se encuentran en `tests/`.
 
 ---
 
-## Rendimiento y garantías de salida
+<a id="rendimiento"></a>
+## 📊 Rendimiento y garantías de salida
 
 - Se ha retirado «Modo rápido»: no tenía una implementación real. Al abrir una
   configuración antigua se conserva el resto de ajustes, se elimina esa opción y,
@@ -337,7 +372,7 @@ Los scripts de pruebas específicos de instaladores se encuentran en `tests/`.
   asignan a un perfil si modelo, beam y temperatura coinciden exactamente;
   en otro caso pasan a Personalizado sin perder valores.
 
-### Benchmark local reproducible
+### 🔬 Benchmark local reproducible
 
 Desde la raíz del proyecto, con sus dependencias instaladas y FFmpeg disponible:
 
@@ -383,7 +418,7 @@ importación e inicialización del backend, no solo lectura de pesos. El MAE
 temporal por índice es diagnóstico, no una alineación validada: no permite
 aceptar por sí solo la calidad de timestamps de otro motor.
 
-### Evaluación opcional de faster-whisper
+### 🧪 Evaluación opcional de faster-whisper
 
 OpenAI Whisper sigue siendo el único backend de la aplicación. En un entorno
 de evaluación separado que tenga `faster-whisper`, prepara pesos equivalentes:
@@ -429,7 +464,8 @@ de voz natural con referencias revisadas. Tampoco se ha validado aquí el
 ejecutable empaquetado. No debe interpretarse este registro como cumplimiento
 de esas validaciones pendientes.
 
-## 🔗 Enlaces Útiles
+<a id="enlaces"></a>
+## 🔗 Enlaces útiles
 
 - **Manual de Usuario**: [LEEME.md](LEEME.md) - Documentación para usuarios finales
 - **Instalación/compilación Windows**: [install.ps1](install.ps1) / [INSTALAR.bat](INSTALAR.bat)
