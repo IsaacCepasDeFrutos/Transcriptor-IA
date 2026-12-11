@@ -69,6 +69,12 @@ def build():
         "whisper",
         "--collect-all",
         "tiktoken",
+        "--collect-all",
+        "transformers",
+        "--collect-all",
+        "tokenizers",
+        "--collect-all",
+        "safetensors",
         "--hidden-import",
         "numba.core.typing.typeof",
     ]

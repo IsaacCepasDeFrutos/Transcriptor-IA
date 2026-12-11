@@ -469,6 +469,10 @@ function Install-PyTorch {
     
     Write-Section "INSTALANDO PYTORCH ($Device)"
     
+    Write-Log "Retirando torchvision: no es necesario para Whisper ni para el corrector de texto..."
+    python -m pip uninstall torchvision -y --quiet
+    if ($LASTEXITCODE -ne 0) { throw "No se pudo retirar torchvision del entorno virtual." }
+
     Remove-ExistingPyTorch
     
     # Determinar URL del wheel
@@ -481,7 +485,7 @@ function Install-PyTorch {
 
         Invoke-WithRetry -OperationName "Instalacion de PyTorch" -MaxRetries 2 -ScriptBlock {
             $process = Start-Process -FilePath "python" -ArgumentList `
-                "-m", "pip", "install", "torch", "torchvision", "torchaudio", `
+                "-m", "pip", "install", "torch", "torchaudio", `
                 "--index-url", $indexUrl, `
                 "--no-cache-dir" `
                 -NoNewWindow -Wait -PassThru
@@ -528,7 +532,7 @@ except Exception as e:
                 Write-Log "Reinstalando PyTorch CPU-only para ahorrar espacio..."
                 python -m pip uninstall torch torchvision torchaudio -y --quiet 2>$null
                 $process = Start-Process -FilePath "python" -ArgumentList `
-                    "-m", "pip", "install", "torch", "torchvision", "torchaudio", `
+                    "-m", "pip", "install", "torch", "torchaudio", `
                     "--index-url", "https://download.pytorch.org/whl/cpu", `
                     "--no-cache-dir" `
                     -NoNewWindow -Wait -PassThru
@@ -1225,6 +1229,20 @@ function Main {
         
         # 7. Instalar Whisper
         Install-Whisper
+
+        # Motor y modelo local para la correccion de texto
+        Write-Section "INSTALANDO CORRECTOR LOCAL"
+        python -m pip install -r (Join-Path $PSScriptRoot "packaging\requirements-correction.txt") --quiet
+        if ($LASTEXITCODE -ne 0) { throw "No se pudo instalar el motor de correccion." }
+        python -c "from transformers import Qwen2ForCausalLM; print('Qwen OK')"
+        if ($LASTEXITCODE -ne 0) { throw "No se pudo cargar Qwen. Revise las dependencias del entorno virtual." }
+        Push-Location $PSScriptRoot
+        try {
+            python -m transcribe.text_correction --install --data-dir (Join-Path $env:APPDATA "TranscriptorIA")
+            if ($LASTEXITCODE -ne 0) { throw "No se pudo descargar el modelo de correccion." }
+        } finally {
+            Pop-Location
+        }
         
         # 8. Instalar FFmpeg
         Install-FFmpeg
@@ -1396,6 +1414,9 @@ function Build-Executable {
     # Agregar datos necesarios
     $pyInstallerArgs += "--add-data=ffmpeg;ffmpeg"
     $pyInstallerArgs += "--add-data=$PSScriptRoot\ui\web_dist\browser;web"
+    $pyInstallerArgs += "--collect-all=transformers"
+    $pyInstallerArgs += "--collect-all=tokenizers"
+    $pyInstallerArgs += "--collect-all=safetensors"
     
     if (Test-Path ".env") {
         $pyInstallerArgs += "--add-data=.env;."
@@ -1417,7 +1438,6 @@ function Build-Executable {
         "whisper", 
         "torch", 
         "torchaudio", 
-        "torchvision", 
         "pydub", 
         "numpy", 
         "tqdm", 

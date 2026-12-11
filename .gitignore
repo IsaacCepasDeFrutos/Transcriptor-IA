@@ -254,5 +254,6 @@ compile_deprecated.ps1
 # Fuentes de empaquetado
 !packaging/requirements-runtime.txt
 !packaging/requirements-build.txt
+!packaging/requirements-correction.txt
 !packaging/linux/*.desktop
 packaging/staging/

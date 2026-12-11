@@ -550,6 +550,12 @@ install_core_dependencies() {
 install_pytorch() {
     section "INSTALANDO PYTORCH ($DEVICE)"
 
+    log INFO "Retirando torchvision: no es necesario para Whisper ni para el corrector de texto..."
+    if ! python -m pip uninstall torchvision -y --quiet; then
+        log ERROR "No se pudo retirar torchvision del entorno virtual"
+        exit 1
+    fi
+
     # Desinstalar version previa si existe
     if python -c "import torch" 2>/dev/null; then
         log WARN "PyTorch existente detectado. Eliminando para reinstalacion limpia..."
@@ -561,7 +567,7 @@ install_pytorch() {
         log INFO "Instalando PyTorch para macOS (wheel universal de PyPI)..."
         log INFO "Esta operacion puede tardar varios minutos..."
         retry 2 10 "Instalacion de PyTorch macOS" \
-            python -m pip install torch torchvision torchaudio --no-cache-dir --quiet
+            python -m pip install torch torchaudio --no-cache-dir --quiet
 
     # ── Linux: wheel especifico segun GPU ────────────────────────────────────────
     else
@@ -580,7 +586,7 @@ install_pytorch() {
         log INFO "Instalando PyTorch [$cuda_label] desde: $index_url"
         log INFO "Esta operacion puede tardar varios minutos..."
         retry 2 10 "Instalacion de PyTorch" \
-            python -m pip install torch torchvision torchaudio \
+            python -m pip install torch torchaudio \
                 --index-url "$index_url" \
                 --no-cache-dir --quiet
     fi
@@ -660,7 +666,7 @@ PYEOF
             log INFO "Reinstalando PyTorch CPU-only para ahorrar espacio..."
             python -m pip uninstall torch torchvision torchaudio -y --quiet 2>/dev/null || true
             retry 2 10 "Instalacion PyTorch CPU fallback" \
-                python -m pip install torch torchvision torchaudio \
+                python -m pip install torch torchaudio \
                     --index-url "https://download.pytorch.org/whl/cpu" \
                     --no-cache-dir --quiet
             log SUCCESS "PyTorch CPU-only instalado como fallback"
@@ -950,6 +956,7 @@ build_executable() {
         args+=("--add-data=$SCRIPT_DIR/ffmpeg${add_data_sep}ffmpeg")
     fi
     args+=("--add-data=$SCRIPT_DIR/ui/web_dist/browser${add_data_sep}web")
+    args+=("--collect-all=transformers" "--collect-all=tokenizers" "--collect-all=safetensors")
     if [[ -f "$SCRIPT_DIR/.env" ]]; then
         args+=("--add-data=$SCRIPT_DIR/.env${add_data_sep}.")
     fi
@@ -973,7 +980,7 @@ PYEOF
     fi
 
     local hidden_imports=(
-        whisper torch torchaudio torchvision pydub numpy tqdm dotenv docx odf srt ffmpeg
+        whisper torch torchaudio pydub numpy tqdm dotenv docx odf srt ffmpeg
         numba llvmlite numba.core numba.core.typing numba.core.typing.typeof
     )
     local exclude_modules=(matplotlib pytest IPython jupyter)
@@ -1176,6 +1183,11 @@ main() {
 
     # 8. Whisper
     install_whisper
+
+    section "INSTALANDO CORRECTOR LOCAL"
+    python -m pip install -r "$SCRIPT_DIR/packaging/requirements-correction.txt" --quiet
+    python -c "from transformers import Qwen2ForCausalLM; print('Qwen OK')"
+    (cd "$SCRIPT_DIR" && python -m transcribe.text_correction --install --data-dir "$CONFIG_DIR")
 
     # 9. FFmpeg
     install_ffmpeg

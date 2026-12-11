@@ -12,3 +12,8 @@ FFmpeg is a separate executable invoked by the application. See the
 
 The Whisper model weights are not bundled. The selected model is downloaded
 the first time it is used and cached in the user's Transcriptor IA data folder.
+
+Text correction uses Qwen2.5-Instruct model weights (0.5B, 1.5B or 7B),
+downloaded separately from Hugging Face. These model releases are distributed
+under the Apache License 2.0; each download includes its LICENSE file.
+See https://huggingface.co/Qwen for the original model and license information.

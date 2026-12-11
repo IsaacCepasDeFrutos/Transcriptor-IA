@@ -20,6 +20,7 @@ from transcribe.job import TranscriptionJob, JobStatus
 from transcribe.media import validate_audio_file
 from transcribe.model_manager import QueueModelManager
 from transcribe.settings import PRESETS, OutputFormat, TranscriptStyle, TranscriptionSettings
+from transcribe.text_correction import MODELS, correct_text, correction_error_message, install_model, model_directory, model_installed, read_document, recommended_model, write_document
 from ui.event_bus import EventBus, EventType
 
 logger = logging.getLogger(__name__)
@@ -41,8 +42,20 @@ DEFAULT_SETTINGS = {
     "model": "small", "format": "TXT", "style": "PLAIN",
     "segment_videos": False, "language": "auto",
     "temperature": 0.0, "beam_size": 5,
+    "auto_correct": True, "correction_model": None,
 }
 FAST_MODE_NOTICE = "Se ha retirado «Modo rápido»: no aplicaba una optimización real. Tus demás ajustes se conservan."
+WHISPER_MODEL_FILES = {
+    "tiny": "tiny.pt", "base": "base.pt", "small": "small.pt",
+    "medium": "medium.pt", "large": "large-v3.pt",
+}
+
+
+def whisper_model_path(name):
+    if not isinstance(name, str) or name not in WHISPER_MODEL_FILES:
+        raise ValueError("Modelo de transcripción no válido.")
+    cache = Path(os.getenv("XDG_CACHE_HOME", str(Path.home() / ".cache")))
+    return cache / "whisper" / WHISPER_MODEL_FILES[name]
 
 
 class ClientLeaseRegistry:
@@ -158,6 +171,10 @@ def _validate_settings(raw):
         raise ValueError("Formato de salida no válido.")
     if not isinstance(settings["style"], str) or settings["style"] not in {item.name for item in TranscriptStyle}:
         raise ValueError("Estilo de transcripción no válido.")
+    if settings["correction_model"] is None:
+        settings["correction_model"] = recommended_model()
+    if not isinstance(settings["correction_model"], str) or settings["correction_model"] not in MODELS:
+        raise ValueError("Modelo de corrección no válido.")
     if not isinstance(settings["language"], str) or len(settings["language"]) > 20:
         raise ValueError("Idioma no válido.")
     temperature = settings["temperature"]
@@ -166,7 +183,7 @@ def _validate_settings(raw):
     beam = settings["beam_size"]
     if isinstance(beam, bool) or not isinstance(beam, int) or not 1 <= beam <= 10:
         raise ValueError("Beam size debe estar entre 1 y 10.")
-    for key in ("segment_videos",):
+    for key in ("segment_videos", "auto_correct"):
         if not isinstance(settings[key], bool):
             raise ValueError(f"{key} debe ser booleano.")
     if "fast_mode" in settings and not isinstance(settings["fast_mode"], bool):
@@ -210,6 +227,16 @@ class TranscriptionService:
         self._lock = threading.RLock()
         self._jobs = {}
         self._pending = deque()
+        self._queue_started = False
+        self._correction_pending = deque()
+        self._model_download = {
+            "status": "idle", "phase": "idle", "model": None, "error": None,
+            "message": "", "completed_files": 0, "total_files": None, "logs": [],
+        }
+        self._download_started_at = None
+        self._download_updated_at = None
+        self._download_finished_at = None
+        self._download_thread = None
         self._active_id = None
         self._worker = None
         self._dispatcher = None
@@ -254,6 +281,12 @@ class TranscriptionService:
                     "error": None, "logs": [], "worker": None,
                     "validation": validation,
                     "cancel_requested": False,
+                    "correction_status": "idle", "correction_progress": 0.0,
+                    "correction_eta": None, "correction_error": None,
+                    "corrected_output": None, "correction_cancel": threading.Event(),
+                    "correction_logs": [], "correction_started_at": None,
+                    "correction_finished_at": None,
+                    "correction_has_rejected_changes": False,
                 }
                 self._pending.append(job_id)
             return job_id
@@ -293,40 +326,267 @@ class TranscriptionService:
         with self._lock:
             if not any(self._jobs[jid]["status"] == "queued" for jid in self._pending):
                 raise ValueError("La cola está vacía.")
+            self._queue_started = True
             if not self._dispatcher or not self._dispatcher.is_alive():
                 self._stopping = False
                 self._dispatcher = threading.Thread(target=self._dispatch, name="transcription-queue", daemon=True)
                 self._dispatcher.start()
+
+    def install_correction_model(self, name):
+        if not isinstance(name, str) or name not in MODELS:
+            raise ValueError("Modelo de corrección no válido.")
+        with self._lock:
+            if self._model_download["status"] == "running":
+                if self._model_download["model"] == name:
+                    return
+                raise ValueError("Ya hay un modelo descargándose.")
+            now = time.monotonic()
+            self._download_started_at = self._download_updated_at = now
+            self._download_finished_at = None
+            self._model_download = {
+                "status": "running", "phase": "preparing", "model": name, "error": None,
+                "message": "", "completed_files": 0, "total_files": None, "logs": [],
+            }
+            if model_installed(self.data_dir, name):
+                self._download_progress("done", 0, None, "El modelo ya está instalado y verificado.")
+                self._model_download["status"] = "done"
+                self._download_finished_at = time.monotonic()
+                return
+            self._download_progress("preparing", 0, None, "Preparando la descarga del modelo.")
+            self._download_thread = threading.Thread(target=self._download_model, args=(name,), daemon=True)
+            self._download_thread.start()
+
+    def uninstall_model(self, kind, name):
+        if kind == "whisper":
+            target = whisper_model_path(name)
+        elif kind == "correction":
+            if not isinstance(name, str):
+                raise ValueError("Modelo de corrección no válido.")
+            target = model_directory(self.data_dir, name)
+        else:
+            raise ValueError("Tipo de modelo no válido.")
+        with self._lock:
+            if self._stopping:
+                raise ValueError("La aplicación se está cerrando.")
+            if self._active_id is not None or any(
+                record["status"] in {"queued", "running", "paused", "cancelling"}
+                or record["correction_status"] in {"queued", "running", "cancelling"}
+                for record in self._jobs.values()
+            ):
+                raise ValueError("Termina o cancela los trabajos pendientes antes de desinstalar modelos.")
+            if self._model_download["status"] == "running":
+                raise ValueError("Espera a que termine la descarga antes de desinstalar modelos.")
+            # Never follow a redirected cache directory when recursively deleting weights.
+            if kind == "correction" and (
+                target.is_symlink() or target.resolve().parent != (self.data_dir / "correction_models").absolute()
+            ):
+                raise ValueError("La carpeta del modelo está redirigida; no se puede desinstalar desde la aplicación.")
+            if not target.exists():
+                raise ValueError("El modelo ya no está instalado.")
+            self._models.release()
+            if kind == "whisper":
+                target.unlink()
+            else:
+                shutil.rmtree(target)
+                if self._model_download["model"] == name:
+                    self._model_download.update(
+                        status="idle", phase="idle", message="", error=None, model=None,
+                        completed_files=0, total_files=None, logs=[],
+                    )
+                    self._download_started_at = self._download_updated_at = self._download_finished_at = None
+            logger.info("Modelo %s %s desinstalado de %s", kind, name, target)
+
+    def _download_progress(self, phase, completed, total, message):
+        with self._lock:
+            download = self._model_download
+            if (
+                phase == download["phase"] and message == download["message"]
+                and (phase != "downloading" or (
+                    completed == download["completed_files"] and total == download["total_files"]
+                ))
+            ):
+                return
+            download.update(phase=phase, message=message)
+            if phase == "downloading":
+                download.update(completed_files=completed, total_files=total)
+            download["logs"].append(f"[{time.strftime('%H:%M:%S')}] {message}")
+            del download["logs"][:-100]
+            self._download_updated_at = time.monotonic()
+            logger.info("Modelo de corrección %s: %s", download["model"], message)
+
+    def _download_model(self, name):
+        try:
+            install_model(self.data_dir, name, progress=self._download_progress)
+            if not model_installed(self.data_dir, name):
+                raise RuntimeError("La descarga terminó, pero el modelo no está completo. Puedes reintentarlo.")
+        except Exception as exc:
+            logger.exception("No se pudo descargar el modelo de corrección")
+            with self._lock:
+                self._download_progress("error", 0, None, f"No se pudo instalar el modelo: {exc}")
+                self._model_download.update(status="error", error=str(exc))
+                self._download_finished_at = time.monotonic()
+        else:
+            with self._lock:
+                self._download_progress("done", 0, None, "Modelo instalado y verificado. Listo para usar sin conexión.")
+                self._model_download.update(status="done", error=None)
+                self._download_finished_at = time.monotonic()
+
+    def correct(self, job_id):
+        with self._lock:
+            record = self._require_job(job_id)
+            if record["status"] != "done" or not record["output"]:
+                raise ValueError("La transcripción todavía no está disponible.")
+            if record.get("worker") and record["worker"].is_alive():
+                raise ValueError("La transcripción todavía está finalizando.")
+            if record["output"].suffix.lower() not in {".txt", ".docx", ".odt"}:
+                raise ValueError("Los subtítulos no admiten corrección.")
+            if record["correction_status"] in {"queued", "running", "cancelling"}:
+                raise ValueError("La corrección ya está en curso.")
+            self._enqueue_correction(record, self.settings["correction_model"])
+            if not self._dispatcher or not self._dispatcher.is_alive():
+                self._stopping = False
+                self._dispatcher = threading.Thread(target=self._dispatch, name="transcription-queue", daemon=True)
+                self._dispatcher.start()
+
+    def _enqueue_correction(self, record, model):
+        record["correction_model"] = model
+        record["correction_status"] = "queued"
+        record["correction_message"] = "En cola"
+        record["correction_progress"] = 0.0
+        record["correction_eta"] = None
+        record["correction_error"] = None
+        record["correction_has_rejected_changes"] = False
+        record["correction_logs"] = []
+        record["correction_started_at"] = record["correction_finished_at"] = None
+        self._log_correction(record, f"Corrección en cola con el modelo {model}.")
+        record["correction_cancel"].clear()
+        self._correction_pending.append(record["id"])
+
+    def _log_correction(self, record, message, level=logging.INFO):
+        with self._lock:
+            record["correction_logs"].append(f"[{time.strftime('%H:%M:%S')}] {message}")
+            del record["correction_logs"][:-100]
+            logger.log(level, "Corrección del trabajo %s: %s", record["id"], message)
+
+    def cancel_correction(self, job_id):
+        with self._lock:
+            record = self._require_job(job_id)
+            if record["correction_status"] not in {"queued", "running"}:
+                raise ValueError("No hay una corrección en curso.")
+            record["correction_cancel"].set()
+            record["correction_status"] = "cancelled" if record["correction_status"] == "queued" else "cancelling"
+            record["correction_message"] = "Cancelada" if record["correction_status"] == "cancelled" else "Cancelando"
+            self._log_correction(record, "Cancelación solicitada; se aplicará en el siguiente punto de control.")
 
     def _dispatch(self):
         while True:
             with self._lock:
                 while self._pending and self._jobs[self._pending[0]]["status"] != "queued":
                     self._pending.popleft()
-                if self._stopping or not self._pending:
+                while self._correction_pending and self._jobs[self._correction_pending[0]]["correction_status"] != "queued":
+                    self._correction_pending.popleft()
+                if self._stopping or not ((self._queue_started and self._pending) or self._correction_pending):
                     self._models.release()
+                    self._queue_started = False
                     self._dispatcher = None
                     return
-                job_id = self._pending.popleft()
+                correction = bool(self._correction_pending)
+                job_id = self._correction_pending.popleft() if correction else self._pending.popleft()
                 record = self._jobs[job_id]
-                record["status"] = "running"
-                record["message"] = "Iniciando"
+                if correction:
+                    record["correction_status"] = "running"
+                    record["correction_started_at"] = time.monotonic()
+                else:
+                    record["status"] = "running"
+                    record["message"] = "Iniciando"
                 self._active_id = job_id
             try:
-                self._run_record(record)
+                if correction:
+                    self._models.release()
+                    self._run_correction(record)
+                else:
+                    self._run_record(record)
             except Exception as exc:
                 self._models.release()
                 logger.exception("Error al procesar trabajo web %s", job_id)
                 with self._lock:
-                    record["status"] = "error"
-                    record["error"] = str(exc)
-                    record["message"] = "Error"
+                    if correction:
+                        record["correction_status"] = "error"
+                        record["correction_message"] = "Error de corrección"
+                        record["correction_error"] = correction_error_message(exc, record["correction_model"])
+                        if record["correction_error"] != str(exc):
+                            self._log_correction(record, f"Detalle técnico: {type(exc).__name__}: {exc}", logging.ERROR)
+                        self._log_correction(record, f"Error de corrección: {record['correction_error']}", logging.ERROR)
+                        record["correction_eta"] = None
+                    else:
+                        record["status"] = "error"
+                        record["error"] = str(exc)
+                        record["message"] = "Error"
             finally:
                 with self._lock:
+                    if correction:
+                        record["correction_finished_at"] = time.monotonic()
                     self._active_id = None
                     self._worker = None
                     record["worker"] = None
-                self._remove_staging(record["staging"])
+                if not correction:
+                    self._remove_staging(record["staging"])
+
+    def _run_correction(self, record):
+        name = record["correction_model"]
+        if not model_installed(self.data_dir, name):
+            raise ValueError("El modelo de corrección no está instalado. Descárgalo desde configuración.")
+
+        def progress(value, eta, message):
+            with self._lock:
+                if message != record.get("correction_message"):
+                    self._log_correction(record, message)
+                record["correction_progress"] = value
+                record["correction_eta"] = eta
+                record["correction_message"] = message
+
+        try:
+            self._log_correction(record, f"Leyendo el documento original. Modelo seleccionado: {name}.")
+            text = read_document(record["output"])
+            result = correct_text(text, model_directory(self.data_dir, name), progress, record["correction_cancel"].is_set)
+            if record["correction_cancel"].is_set():
+                raise InterruptedError("Corrección cancelada.")
+            source = record["output"]
+            progress(record["correction_progress"], None, "Guardando el documento; el original se conserva")
+            destination = source.with_name(f"{source.stem} - corregido{source.suffix}")
+            number = 2
+            while destination.exists():
+                destination = source.with_name(f"{source.stem} - corregido ({number}){source.suffix}")
+                number += 1
+            temporary = destination.with_name(f".{uuid.uuid4().hex}{source.suffix}")
+            try:
+                write_document(temporary, result.text)
+                if record["correction_cancel"].is_set():
+                    raise InterruptedError("Corrección cancelada.")
+                os.replace(temporary, destination)
+            finally:
+                temporary.unlink(missing_ok=True)
+            with self._lock:
+                record["corrected_output"] = destination
+                record["correction_status"] = "done"
+                record["correction_message"] = "Completada"
+                record["correction_has_rejected_changes"] = result.has_rejected_changes
+                if result.has_rejected_changes:
+                    record["correction_message"] = (
+                        "Completada con aviso: se descartaron cambios dudosos y se conservaron los pasajes originales."
+                        if result.text.strip() != text.strip() else
+                        "Sin cambios: se rechazaron las propuestas del modelo y se conserva el texto original."
+                    )
+                    logger.warning("Se descartaron cambios del corrector en el trabajo web %s", record["id"])
+                record["correction_progress"] = 1.0
+                record["correction_eta"] = 0
+                self._log_correction(record, record["correction_message"])
+        except InterruptedError:
+            with self._lock:
+                record["correction_status"] = "cancelled"
+                record["correction_message"] = "Cancelada"
+                record["correction_eta"] = None
+                self._log_correction(record, "Corrección cancelada. El original se conserva.")
 
     def _make_worker(self, job):
         if self.worker_factory:
@@ -375,6 +635,8 @@ class TranscriptionService:
                     record["message"] = "Error"
             if record["status"] in {"error", "cancelled"}:
                 self._models.release()
+            elif not self._stopping and settings["auto_correct"] and record["output"] and record["output"].suffix.lower() in {".txt", ".docx", ".odt"}:
+                self._enqueue_correction(record, settings["correction_model"])
 
     def _consume_events(self, record):
         while True:
@@ -474,6 +736,16 @@ class TranscriptionService:
 
     def state(self):
         with self._lock:
+            now = time.monotonic()
+            download = dict(self._model_download, logs=list(self._model_download["logs"]))
+            download["elapsed_seconds"] = (
+                (self._download_finished_at if self._download_finished_at is not None else now) - self._download_started_at
+                if self._download_started_at is not None else 0
+            )
+            download["inactive_seconds"] = (
+                now - self._download_updated_at
+                if download["status"] == "running" and self._download_updated_at is not None else 0
+            )
             jobs = []
             for record in self._jobs.values():
                 jobs.append({
@@ -482,14 +754,33 @@ class TranscriptionService:
                     "message": record["message"], "eta": record["eta"],
                     "output_name": record["output"].name if record["output"] else None,
                     "error": record["error"], "logs": list(record["logs"]),
+                    "correction_status": record["correction_status"],
+                    "correction_progress": record["correction_progress"],
+                    "correction_eta": record["correction_eta"],
+                    "correction_error": record["correction_error"],
+                    "correction_message": record.get("correction_message", ""),
+                    "correction_model": record.get("correction_model"),
+                    "correction_logs": list(record["correction_logs"]),
+                    "correction_has_rejected_changes": record["correction_has_rejected_changes"],
+                    "correction_elapsed_seconds": (
+                        (record["correction_finished_at"] if record["correction_finished_at"] is not None else now) - record["correction_started_at"]
+                        if record["correction_started_at"] is not None else 0
+                    ),
+                    "corrected_output_name": record["corrected_output"].name if record["corrected_output"] else None,
                 })
             return {"jobs": jobs, "settings": dict(self.settings), "active_id": self._active_id,
-                    "warnings": list(self.warnings)}
+                    "warnings": list(self.warnings), "model_download": download,
+                    "whisper_models": {name: {"installed": whisper_model_path(name).is_file()}
+                                       for name in WHISPER_MODEL_FILES},
+                    "correction_models": {name: {"installed": model_installed(self.data_dir, name),
+                                                 "removable": model_directory(self.data_dir, name).exists(),
+                                                 "size_gb": model["size_gb"]}
+                                          for name, model in MODELS.items()}}
 
-    def output_path(self, job_id):
+    def output_path(self, job_id, corrected=False):
         with self._lock:
             record = self._require_job(job_id)
-            output = record.get("output")
+            output = record.get("corrected_output" if corrected else "output")
             if not output or record["status"] != "done":
                 raise ValueError("La transcripción todavía no está disponible.")
             return output
@@ -503,6 +794,10 @@ class TranscriptionService:
         with self._lock:
             self._stopping = True
             for record in self._jobs.values():
+                if record["correction_status"] in {"queued", "running", "cancelling"}:
+                    record["correction_cancel"].set()
+                    if record["correction_status"] == "queued":
+                        record["correction_status"] = "cancelled"
                 if record["status"] == "queued":
                     record["status"], record["message"] = "cancelled", "Cancelado al cerrar"
             if self._worker:
@@ -581,12 +876,13 @@ def create_local_server(service, host=HOST, port=0, token=None, web_root=None, l
                 if not self._authorized():
                     return
                 self._json(200, service.state())
-            elif path.startswith("/api/jobs/") and path.endswith("/output"):
+            elif re.fullmatch(r"/api/jobs/[a-f0-9-]+/(output|corrected-output)", path):
                 if not self._authorized():
                     return
-                job_id = path[len("/api/jobs/"):-len("/output")].strip("/")
+                match = re.fullmatch(r"/api/jobs/([a-f0-9-]+)/(output|corrected-output)", path)
+                job_id, output_type = match.groups()
                 try:
-                    self._send_output(job_id)
+                    self._send_output(job_id, output_type == "corrected-output")
                 except KeyError as exc:
                     self._json(404, {"error": str(exc)})
                 except (ValueError, OSError) as exc:
@@ -621,8 +917,8 @@ def create_local_server(service, host=HOST, port=0, token=None, web_root=None, l
             self.end_headers()
             self.wfile.write(body)
 
-        def _send_output(self, job_id):
-            path = service.output_path(job_id)
+        def _send_output(self, job_id, corrected=False):
+            path = service.output_path(job_id, corrected)
             size = path.stat().st_size
             filename = path.name
             fallback = filename.encode("ascii", "ignore").decode("ascii").replace('"', "")
@@ -653,6 +949,14 @@ def create_local_server(service, host=HOST, port=0, token=None, web_root=None, l
                 elif path == "/api/start":
                     service.start_queue()
                     self._json(202, {"started": True})
+                elif path == "/api/correction-models/install":
+                    body = self._body_json()
+                    service.install_correction_model(body.get("model"))
+                    self._json(202, {"started": True})
+                elif path == "/api/models/uninstall":
+                    body = self._body_json()
+                    service.uninstall_model(body.get("kind"), body.get("model"))
+                    self._json(200, {"removed": True})
                 elif path == "/api/lifecycle/heartbeat":
                     body = self._body_json()
                     self.server.client_leases.heartbeat(body.get("client_id"))
@@ -666,7 +970,7 @@ def create_local_server(service, host=HOST, port=0, token=None, web_root=None, l
                     ).start()
                     return
                 else:
-                    match = re.fullmatch(r"/api/jobs/([a-f0-9-]+)/(pause|resume|cancel)", path)
+                    match = re.fullmatch(r"/api/jobs/([a-f0-9-]+)/(pause|resume|cancel|correct|cancel_correction)", path)
                     if not match:
                         self._json(404, {"error": "Ruta no encontrada."})
                         return

@@ -11,6 +11,8 @@ export interface TranscriptionSettings {
   temperature: number;
   beam_size: number;
   segment_videos: boolean;
+  auto_correct: boolean;
+  correction_model: string;
 }
 
 export interface TranscriptionJob {
@@ -23,6 +25,29 @@ export interface TranscriptionJob {
   output_name: string | null;
   error: string | null;
   logs: string[];
+  correction_status: string;
+  correction_progress: number;
+  correction_eta: number | null;
+  correction_error: string | null;
+  correction_message: string;
+  correction_model: string | null;
+  correction_logs: string[];
+  correction_elapsed_seconds: number;
+  correction_has_rejected_changes: boolean;
+  corrected_output_name: string | null;
+}
+
+export interface ModelDownload {
+  status: 'idle' | 'running' | 'done' | 'error';
+  phase: 'idle' | 'preparing' | 'downloading' | 'verifying' | 'done' | 'error';
+  model: string | null;
+  error: string | null;
+  message: string;
+  completed_files: number;
+  total_files: number | null;
+  elapsed_seconds: number;
+  inactive_seconds: number;
+  logs: string[];
 }
 
 export interface AppState {
@@ -30,6 +55,9 @@ export interface AppState {
   settings: TranscriptionSettings;
   active_id: string | null;
   warnings?: string[];
+  whisper_models: Record<string, { installed: boolean }>;
+  correction_models: Record<string, { installed: boolean; removable: boolean; size_gb: number }>;
+  model_download: ModelDownload;
 }
 
 export interface UploadResponse {
@@ -70,11 +98,23 @@ export class TranscriptionApiService {
     return this.http.post<{ started: boolean }>('/api/start', {}, { headers: this.headers });
   }
 
-  jobAction(id: string, action: 'pause' | 'resume' | 'cancel'): Observable<{ updated: boolean }> {
+  jobAction(id: string, action: 'pause' | 'resume' | 'cancel' | 'correct' | 'cancel_correction'): Observable<{ updated: boolean }> {
     return this.http.post<{ updated: boolean }>(
       `/api/jobs/${encodeURIComponent(id)}/${action}`,
       {},
       { headers: this.headers },
+    );
+  }
+
+  installCorrectionModel(model: string): Observable<{ started: boolean }> {
+    return this.http.post<{ started: boolean }>(
+      '/api/correction-models/install', { model }, { headers: this.headers },
+    );
+  }
+
+  uninstallModel(kind: 'whisper' | 'correction', model: string): Observable<{ removed: boolean }> {
+    return this.http.post<{ removed: boolean }>(
+      '/api/models/uninstall', { kind, model }, { headers: this.headers },
     );
   }
 

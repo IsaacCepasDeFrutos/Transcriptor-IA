@@ -20,6 +20,8 @@ const DEFAULT_SETTINGS: TranscriptionSettings = {
   temperature: 0,
   beam_size: 5,
   segment_videos: false,
+  auto_correct: true,
+  correction_model: 'small',
 };
 
 const ACTIVE_STATUSES = new Set(['queued', 'running', 'paused', 'cancelling']);
@@ -59,7 +61,14 @@ export class AppComponent implements OnInit, OnDestroy {
   @ViewChild('filesInput') private filesInput?: ElementRef<HTMLInputElement>;
   @ViewChild('folderInput') private folderInput?: ElementRef<HTMLInputElement>;
 
-  state: AppState = { jobs: [], settings: DEFAULT_SETTINGS, active_id: null };
+  state: AppState = {
+    jobs: [], settings: DEFAULT_SETTINGS, active_id: null,
+    correction_models: {}, whisper_models: {},
+    model_download: {
+      status: 'idle', phase: 'idle', model: null, error: null, message: '',
+      completed_files: 0, total_files: null, elapsed_seconds: 0, inactive_seconds: 0, logs: [],
+    },
+  };
   settings: TranscriptionSettings = { ...DEFAULT_SETTINGS };
   selectedFiles: File[] = [];
   skippedFileCount = 0;
@@ -72,6 +81,11 @@ export class AppComponent implements OnInit, OnDestroy {
   uploadProgress = '';
   uploading = false;
   savingSettings = false;
+  requestingCorrectionDownload = false;
+  correctionModelRequestError = '';
+  removingModel: 'whisper' | 'correction' | null = null;
+  modelRemovalStatus = { whisper: '', correction: '' };
+  modelRemovalError = { whisper: false, correction: false };
   shuttingDown = false;
   draggingFiles = false;
   darkMode = false;
@@ -253,14 +267,107 @@ export class AppComponent implements OnInit, OnDestroy {
     }
   }
 
-  async jobAction(job: TranscriptionJob, action: 'pause' | 'resume' | 'cancel'): Promise<void> {
+  async jobAction(job: TranscriptionJob, action: 'pause' | 'resume' | 'cancel' | 'correct' | 'cancel_correction'): Promise<void> {
     try {
+      if (action === 'correct') {
+        await firstValueFrom(this.api.saveSettings({ ...this.settings }));
+      }
       await firstValueFrom(this.api.jobAction(job.id, action));
       this.showNotice('');
       await this.refresh();
     } catch (error: unknown) {
       this.showNotice(this.errorMessage(error), true);
     }
+  }
+
+  get correctionDownloadBusy(): boolean {
+    return this.requestingCorrectionDownload || this.state.model_download.status === 'running';
+  }
+
+  get showModelDownload(): boolean {
+    return this.state.model_download.status !== 'idle' &&
+      (this.state.model_download.model === this.settings.correction_model || this.correctionDownloadBusy);
+  }
+
+  correctionModelLabel(model: string | null): string {
+    const labels: Record<string, string> = {
+      small: 'Pequeño · 0,5B', medium: 'Mediano · 1,5B', large: 'Grande · 7B',
+    };
+    return model ? labels[model] ?? model : 'Sin seleccionar';
+  }
+
+  formatDuration(seconds: number): string {
+    const value = Math.max(0, Math.floor(seconds));
+    return value < 60 ? `${value} s` : `${Math.floor(value / 60)} min ${value % 60} s`;
+  }
+
+  correctionStatusLabel(job: TranscriptionJob): string {
+    if (job.correction_status === 'done' && job.correction_has_rejected_changes) return 'Terminada con avisos';
+    const labels: Record<string, string> = {
+      queued: 'En espera', running: 'Corrigiendo', cancelling: 'Cancelando',
+      done: 'Corrección terminada', cancelled: 'Corrección cancelada', error: 'Error de corrección',
+    };
+    return labels[job.correction_status] ?? job.correction_status;
+  }
+
+  trackJob(_index: number, job: TranscriptionJob): string {
+    return job.id;
+  }
+
+  async downloadCorrectionModel(): Promise<void> {
+    if (this.correctionDownloadBusy || this.shuttingDown || this.removingModel) return;
+    const model = this.settings.correction_model;
+    const info = this.state.correction_models[model];
+    if (!info || info.installed) return;
+    this.requestingCorrectionDownload = true;
+    this.correctionModelRequestError = '';
+    try {
+      await firstValueFrom(this.api.installCorrectionModel(model));
+      await this.refresh();
+    } catch (error: unknown) {
+      this.correctionModelRequestError = this.errorMessage(error);
+    } finally {
+      this.requestingCorrectionDownload = false;
+    }
+  }
+
+  get modelRemovalBlocked(): boolean {
+    return !!this.removingModel || this.correctionDownloadBusy || this.shuttingDown ||
+      this.connectionState !== 'connected' || this.state.active_id !== null ||
+      this.state.jobs.some((job) =>
+        ['queued', 'running', 'paused', 'cancelling'].includes(job.status) ||
+        ['queued', 'running', 'cancelling'].includes(job.correction_status));
+  }
+
+  async uninstallModel(kind: 'whisper' | 'correction'): Promise<void> {
+    if (this.modelRemovalBlocked) return;
+    const model = kind === 'whisper' ? this.settings.model : this.settings.correction_model;
+    const label = kind === 'whisper' ? `Whisper ${model}` : `Corrección ${this.correctionModelLabel(model)}`;
+    if (!window.confirm(
+      `¿Desinstalar ${label}? Se borrarán sus archivos locales, no tus transcripciones. ` +
+      (kind === 'whisper'
+        ? 'Se descargará de nuevo al transcribir con este modelo. La caché puede estar compartida con otras aplicaciones.'
+        : 'Tendrás que descargarlo de nuevo antes de corregir.'),
+    )) return;
+    this.removingModel = kind;
+    this.modelRemovalStatus[kind] = `Desinstalando ${label}…`;
+    this.modelRemovalError[kind] = false;
+    try {
+      await firstValueFrom(this.api.uninstallModel(kind, model));
+      this.modelRemovalStatus[kind] = `${label} desinstalado. Tus transcripciones se conservan.`;
+      await this.refresh();
+    } catch (error: unknown) {
+      this.modelRemovalStatus[kind] = this.errorMessage(error);
+      this.modelRemovalError[kind] = true;
+    } finally {
+      this.removingModel = null;
+    }
+  }
+
+  canCorrect(job: TranscriptionJob): boolean {
+    return job.status === 'done' && this.state.active_id !== job.id && !!job.output_name &&
+      /\.(txt|docx|odt)$/i.test(job.output_name) &&
+      !['queued', 'running', 'cancelling'].includes(job.correction_status);
   }
 
   async closeApplication(): Promise<void> {

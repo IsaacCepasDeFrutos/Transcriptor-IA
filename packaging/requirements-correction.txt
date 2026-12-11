@@ -1,0 +1,2 @@
+transformers==4.46.3; python_version < "3.14"
+transformers==4.57.6; python_version >= "3.14"

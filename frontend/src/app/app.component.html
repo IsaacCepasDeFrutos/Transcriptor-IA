@@ -152,7 +152,7 @@
         <span class="queue-label">Procesamiento secuencial</span>
       </div>
       <p *ngIf="!state.jobs.length" class="empty-queue">Aún no hay archivos en la cola.</p>
-      <article *ngFor="let job of state.jobs" class="job">
+      <article *ngFor="let job of state.jobs; trackBy: trackJob" class="job">
         <div class="job-heading">
           <span class="job-identity"><span class="job-icon" aria-hidden="true">♫</span><span class="job-name">{{ job.name }}</span></span>
           <span class="badge" [ngClass]="job.status">{{ job.message || job.status }}</span>
@@ -161,6 +161,30 @@
         <div class="job-meta">
           <span>{{ job.progress * 100 | number:'1.0-0' }}%</span>
           <span *ngIf="job.error" class="error">{{ job.error }}</span>
+        </div>
+        <div *ngIf="job.correction_status !== 'idle'" class="feedback-panel"
+          [class.success]="job.correction_status === 'done' && !job.correction_has_rejected_changes"
+          [class.warning]="job.correction_has_rejected_changes || job.correction_status === 'cancelled'"
+          [class.failure]="job.correction_status === 'error'">
+          <strong>{{ correctionStatusLabel(job) }}</strong>
+          <p class="feedback-meta">Modelo: {{ correctionModelLabel(job.correction_model) }} · {{ formatDuration(job.correction_elapsed_seconds) }} transcurridos</p>
+          <p role="status" aria-live="polite">{{ job.correction_message || job.correction_status }}</p>
+          <ng-container *ngIf="['running', 'cancelling', 'done'].includes(job.correction_status)">
+            <progress [attr.value]="job.correction_progress > 0 || job.correction_status === 'done' ? job.correction_progress : null"
+              max="1" [attr.aria-label]="'Progreso de corrección de ' + job.name"></progress>
+            <span *ngIf="job.correction_progress > 0">{{ job.correction_progress * 100 | number:'1.0-0' }}% de los fragmentos validados</span>
+          </ng-container>
+          <p *ngIf="job.correction_eta !== null && job.correction_status === 'running'" class="feedback-meta">
+            Tiempo restante estimado: {{ formatDuration(job.correction_eta) }}
+          </p>
+          <p *ngIf="job.correction_status === 'running' && job.correction_eta === null" class="feedback-meta">
+            Aún no hay una estimación fiable. La carga del modelo y cada fragmento pueden tardar varios minutos en CPU.
+          </p>
+          <p *ngIf="job.correction_error" role="alert">{{ job.correction_error }} La transcripción original sigue disponible.</p>
+          <details *ngIf="job.correction_logs.length" class="activity-log">
+            <summary>Ver registro de corrección ({{ job.correction_logs.length }})</summary>
+            <pre class="logs">{{ job.correction_logs.join('\n') }}</pre>
+          </details>
         </div>
         <div class="actions job-actions">
           <button *ngIf="job.status === 'running'" type="button" class="secondary" (click)="jobAction(job, 'pause')">Pausar</button>
@@ -171,7 +195,17 @@
           <a *ngIf="job.output_name" class="button" [href]="'/api/jobs/' + job.id + '/output'" [download]="job.output_name">
             Descargar {{ job.output_name }}
           </a>
+          <button *ngIf="canCorrect(job)" type="button" class="secondary"
+            [disabled]="!state.correction_models[settings.correction_model]?.installed || shuttingDown"
+            (click)="jobAction(job, 'correct')">Dar forma al texto</button>
+          <button *ngIf="['queued', 'running'].includes(job.correction_status)" type="button" class="danger" (click)="jobAction(job, 'cancel_correction')">Cancelar corrección</button>
+          <a *ngIf="job.corrected_output_name" class="button" [href]="'/api/jobs/' + job.id + '/corrected-output'" [download]="job.corrected_output_name">
+            Descargar {{ job.corrected_output_name }}
+          </a>
         </div>
+        <p *ngIf="canCorrect(job) && !state.correction_models[settings.correction_model]?.installed" class="muted">
+          Para corregir este texto, descarga el modelo seleccionado en <a href="#correction-model">Configuración</a>.
+        </p>
         <pre *ngIf="job.logs.length" class="logs">{{ job.logs.slice(-4).join('\n') }}</pre>
       </article>
     </section>
@@ -202,6 +236,16 @@
             <option value="tiny">tiny</option><option value="base">base</option><option value="small">small</option>
             <option value="medium">medium</option><option value="large">large</option>
           </select>
+          <p class="model-availability" [class.available]="state.whisper_models[settings.model]?.installed" role="status">
+            {{ !state.whisper_models[settings.model] ? 'Consultando disponibilidad…' :
+              state.whisper_models[settings.model].installed ? '✓ Descargado en la caché local' :
+              'No descargado; se descargará al transcribir (requiere Internet)' }}
+          </p>
+          <button *ngIf="state.whisper_models[settings.model]?.installed" type="button" class="secondary"
+            [disabled]="modelRemovalBlocked" (click)="uninstallModel('whisper')">
+            {{ removingModel === 'whisper' ? 'Desinstalando…' : 'Desinstalar modelo de transcripción' }}
+          </button>
+          <p *ngIf="modelRemovalStatus.whisper" [class.error]="modelRemovalError.whisper" role="status">{{ modelRemovalStatus.whisper }}</p>
         </div>
         <div class="setting">
           <div class="setting-heading">
@@ -270,6 +314,72 @@
             <input id="segments" type="checkbox" [(ngModel)]="settings.segment_videos">
             Segmentar archivos largos
             </label></app-info-tip>
+        </div>
+        <div class="setting">
+          <label for="correction-model">Modelo local de corrección</label>
+          <select id="correction-model" [(ngModel)]="settings.correction_model"
+            [disabled]="correctionDownloadBusy || shuttingDown" (ngModelChange)="correctionModelRequestError = ''">
+            <option value="small">Pequeño · 0,5B · ~1 GB</option>
+            <option value="medium">Mediano · 1,5B · ~3,1 GB</option>
+            <option value="large">Grande · 7B · ~15 GB</option>
+          </select>
+          <div class="checkbox-setting">
+            <label class="checkbox" for="auto-correct">
+              <input id="auto-correct" type="checkbox" [(ngModel)]="settings.auto_correct">
+              Dar forma y corregir automáticamente
+            </label>
+          </div>
+          <p class="model-availability" [class.available]="state.correction_models[settings.correction_model]?.installed" role="status">
+            {{ !state.correction_models[settings.correction_model] ? 'Consultando disponibilidad…' :
+              state.correction_models[settings.correction_model].installed ? '✓ Instalado y listo para usar sin conexión' :
+              correctionDownloadBusy ? 'Instalación en curso; espera a que se verifiquen los archivos' : 'Pendiente de descargar' }}
+          </p>
+          <button *ngIf="state.correction_models[settings.correction_model]?.removable" type="button" class="secondary"
+            [disabled]="modelRemovalBlocked" (click)="uninstallModel('correction')">
+            {{ removingModel === 'correction' ? 'Desinstalando…' : 'Desinstalar modelo de corrección' }}
+          </button>
+          <p *ngIf="modelRemovalStatus.correction" [class.error]="modelRemovalError.correction" role="status">{{ modelRemovalStatus.correction }}</p>
+          <p class="muted">Para desinstalar modelos, termina o cancela los trabajos pendientes y espera a que finalicen las descargas.</p>
+          <p class="muted">La corrección usa CPU. El modelo grande puede requerir más de 30 GB de RAM.
+            Puede equivocarse; revisa el resultado original.
+          </p>
+          <p *ngIf="state.settings.correction_model !== settings.correction_model" class="muted">Selección pendiente de guardar. Pulsa «Guardar configuración» para usar este modelo en los próximos trabajos.</p>
+          <p *ngIf="state.correction_models[settings.correction_model] && !state.correction_models[settings.correction_model].installed" class="muted">
+            Descargar requiere Internet y aproximadamente {{ state.correction_models[settings.correction_model]?.size_gb }} GB de disco.
+            Seleccionar un modelo no inicia su descarga.
+          </p>
+          <button *ngIf="!state.correction_models[settings.correction_model]?.installed" type="button" class="secondary"
+            [disabled]="correctionDownloadBusy || removingModel !== null || shuttingDown || connectionState !== 'connected' || !state.correction_models[settings.correction_model]"
+            (click)="downloadCorrectionModel()">
+            {{ requestingCorrectionDownload ? 'Solicitando descarga…' : state.model_download.status === 'running' ? 'Descarga en curso…' :
+              correctionModelRequestError || (state.model_download.status === 'error' && showModelDownload) ? 'Reintentar descarga' : 'Descargar modelo' }}
+          </button>
+          <p *ngIf="requestingCorrectionDownload" role="status">Solicitando la descarga al servicio local…</p>
+          <p *ngIf="correctionModelRequestError" class="error" role="alert">{{ correctionModelRequestError }}</p>
+          <div *ngIf="showModelDownload" class="feedback-panel" [class.success]="state.model_download.status === 'done'" [class.failure]="state.model_download.status === 'error'">
+            <strong>{{ correctionModelLabel(state.model_download.model) }}:
+              {{ state.model_download.status === 'done' ? 'Instalación completada' : state.model_download.status === 'error' ? 'Descarga interrumpida' :
+                state.model_download.phase === 'verifying' ? 'Verificando archivos' : state.model_download.phase === 'preparing' ? 'Preparando descarga' : 'Descargando' }}
+            </strong>
+            <p role="status" aria-live="polite">{{ state.model_download.message }}</p>
+            <p class="feedback-meta">Tiempo transcurrido: {{ formatDuration(state.model_download.elapsed_seconds) }}</p>
+            <ng-container *ngIf="state.model_download.status === 'running'">
+              <progress [attr.value]="state.model_download.phase === 'downloading' && state.model_download.total_files ? state.model_download.completed_files : null"
+                [max]="state.model_download.total_files || 1" aria-label="Archivos del modelo completados"></progress>
+              <p class="feedback-meta">El progreso cuenta archivos completos, no bytes. Los pesos pueden tardar varios minutos sin que avance el contador; aún no hay una ETA fiable.</p>
+              <p *ngIf="state.model_download.inactive_seconds >= 60" class="feedback-meta">
+                Sin nuevos archivos completados durante {{ formatDuration(state.model_download.inactive_seconds) }}.
+                Puede estar transfiriendo un archivo grande o esperando a la red. Si aparece un fallo, podrás reintentar.
+              </p>
+              <p *ngIf="connectionState !== 'connected'" class="error" role="alert">Sin conexión con el servicio local. No se puede confirmar el estado actual de la descarga.</p>
+            </ng-container>
+            <p *ngIf="state.model_download.status === 'done'" class="feedback-meta">Ya puedes usar este modelo. No hace falta volver a descargarlo.</p>
+            <p *ngIf="state.model_download.error" role="alert">Detalle: {{ state.model_download.error }}. Revisa la conexión y el espacio en disco antes de reintentar.</p>
+            <details *ngIf="state.model_download.logs.length" class="activity-log">
+              <summary>Ver registro de instalación ({{ state.model_download.logs.length }})</summary>
+              <pre class="logs">{{ state.model_download.logs.join('\n') }}</pre>
+            </details>
+          </div>
         </div>
       </div>
       <div class="actions">

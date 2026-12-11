@@ -1,6 +1,7 @@
 import http.client
 import io
 import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import tempfile
@@ -13,6 +14,7 @@ from urllib.request import Request, urlopen
 from unittest.mock import patch
 import sys
 
+from transcribe.text_correction import CorrectionResult
 from ui.event_bus import EventType
 from ui.web import (
     CHUNK_SIZE,
@@ -23,6 +25,7 @@ from ui.web import (
     create_local_server,
     default_web_root,
     start_local_server,
+    whisper_model_path,
 )
 
 
@@ -199,6 +202,111 @@ class LocalWebTests(unittest.TestCase):
         headers = {"Origin": self.origin, "X-Transcriptor-Token": self.token}
         headers.update(extra or {})
         return headers
+
+    def test_uninstall_models_is_authenticated_and_preserves_other_files(self):
+        cache = Path(self.temp.name) / "cache"
+        with patch.dict(os.environ, {"XDG_CACHE_HOME": str(cache)}):
+            whisper = whisper_model_path("large")
+            self.assertEqual(whisper.name, "large-v3.pt")
+            whisper.parent.mkdir(parents=True)
+            whisper.write_bytes(b"weights")
+            other = whisper.with_name("small.pt")
+            other.write_bytes(b"other weights")
+            correction = Path(self.temp.name) / "correction_models" / "large"
+            correction.mkdir(parents=True)
+            (correction / "model.safetensors").write_bytes(b"partial weights")
+            output = self.service.output_dir / "original.txt"
+            output.write_text("original", encoding="utf-8")
+            state = self.service.state()
+            self.assertTrue(state["whisper_models"]["large"]["installed"])
+            self.assertTrue(state["correction_models"]["large"]["removable"])
+            settings = dict(self.service.settings)
+            for kind in ("whisper", "correction"):
+                body = json.dumps({"kind": kind, "model": "large"}).encode()
+                with self.assertRaises(HTTPError) as error:
+                    self.request("/api/models/uninstall", "POST", body)
+                self.assertEqual(error.exception.code, 403)
+                error.exception.close()
+                with self.request("/api/models/uninstall", "POST", body, self.auth()) as response:
+                    self.assertTrue(json.load(response)["removed"])
+            self.assertFalse(whisper.exists())
+            self.assertFalse(correction.exists())
+            self.assertTrue(other.is_file())
+            self.assertEqual(output.read_text(encoding="utf-8"), "original")
+            self.assertEqual(self.service.settings, settings)
+            self.assertFalse(self.service.state()["whisper_models"]["large"]["installed"])
+            self.assertFalse(self.service.state()["correction_models"]["large"]["removable"])
+
+    def test_uninstall_rejects_busy_invalid_missing_and_redirected_models(self):
+        target = Path(self.temp.name) / "correction_models" / "small"
+        target.mkdir(parents=True)
+        (target / "weights").write_bytes(b"weights")
+        for kind, name in (("bad", "small"), ("correction", "../small"), ("whisper", [])):
+            with self.subTest(kind=kind, name=name), self.assertRaises(ValueError):
+                self.service.uninstall_model(kind, name)
+        with self.assertRaisesRegex(ValueError, "ya no"):
+            self.service.uninstall_model("correction", "medium")
+        self.service._model_download.update(status="running", model="small")
+        with self.assertRaisesRegex(ValueError, "descarga"):
+            self.service.uninstall_model("correction", "small")
+        self.service._model_download.update(status="done")
+        self.service._active_id = "active"
+        with self.assertRaisesRegex(ValueError, "trabajos"):
+            self.service.uninstall_model("correction", "small")
+        self.service._active_id = None
+        job_id = self.service.add_stream("queued.wav", io.BytesIO(b"audio"), 5)
+        with self.assertRaisesRegex(ValueError, "trabajos"):
+            self.service.uninstall_model("correction", "small")
+        self.service.cancel(job_id)
+        self.service._jobs[job_id]["correction_status"] = "queued"
+        with self.assertRaisesRegex(ValueError, "trabajos"):
+            self.service.uninstall_model("correction", "small")
+        self.service._jobs[job_id]["correction_status"] = "cancelled"
+        with patch.object(Path, "resolve", return_value=Path(self.temp.name) / "outside" / "small"):
+            with self.assertRaisesRegex(ValueError, "redirigida"):
+                self.service.uninstall_model("correction", "small")
+        with patch("ui.web.shutil.rmtree", side_effect=PermissionError("Modelo bloqueado")):
+            with self.assertRaisesRegex(PermissionError, "bloqueado"):
+                self.service.uninstall_model("correction", "small")
+        self.assertTrue((target / "weights").exists())
+        self.service.uninstall_model("correction", "small")
+        self.assertEqual(self.service.state()["model_download"]["status"], "idle")
+
+    def test_corrected_output_has_separate_authenticated_action_and_download(self):
+        self.service.set_settings({"auto_correct": False})
+        response = self.request(
+            "/api/files", "POST", b"audio",
+            self.auth({"X-Filename": "correction.wav", "Content-Length": "5"}),
+        )
+        job_id = json.load(response)["id"]
+        self.request("/api/start", "POST", b"", self.auth({"Content-Length": "0"})).close()
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            state = self.service.state()
+            job = state["jobs"][0]
+            if job["status"] == "done" and state["active_id"] is None:
+                break
+            time.sleep(0.01)
+        self.assertEqual(job["status"], "done")
+        with patch("ui.web.model_installed", return_value=True), patch(
+            "ui.web.correct_text", return_value=CorrectionResult("Texto corregido.")
+        ):
+            self.request(f"/api/jobs/{job_id}/correct", "POST", b"", self.auth()).close()
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                job = self.service.state()["jobs"][0]
+                if job["correction_status"] in {"done", "error"}:
+                    break
+                time.sleep(0.01)
+        self.assertEqual(job["correction_status"], "done")
+        with self.request(f"/api/jobs/{job_id}/output") as response:
+            self.assertEqual(response.read(), b"local transcript")
+        with self.request(f"/api/jobs/{job_id}/corrected-output") as response:
+            self.assertEqual(response.read(), "Texto corregido.".encode("utf-8"))
+        with self.assertRaises(HTTPError) as error:
+            self.request(f"/api/jobs/{job_id}/correct", "POST", b"")
+        self.assertEqual(error.exception.code, 403)
+        error.exception.close()
 
     def test_launcher_waits_for_loopback_server_before_opening_browser(self):
         self.assertEqual(self.url.split(":")[1].strip("/"), "127.0.0.1")
