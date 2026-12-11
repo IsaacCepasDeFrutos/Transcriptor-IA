@@ -1,6 +1,6 @@
 # Transcriptor IA - Documentación para Desarrolladores
 
-**Sistema de transcripción local usando OpenAI Whisper con soporte para CPU y GPU**
+**Transcripción local con OpenAI Whisper y corrección opcional con Qwen**
 
 > **📖 Para usuarios finales:** Ver [LEEME.md](LEEME.md)
 
@@ -23,23 +23,17 @@ Transcriptor-IA/
 │   ├── web_dist/browser/     # Build Angular (generado, no versionado)
 │   └── event_bus.py          # Sistema de eventos para comunicación
 │
-├── transcribe/               # Motor de transcripción
-│   ├── whisper_local.py     # Interfaz con Whisper
-│   ├── worker.py            # Worker thread para transcripciones
-│   ├── settings.py          # Configuración de transcripción
-│   └── job.py               # Modelo de trabajos
-│
-├── ffmpeg/                   # FFmpeg binaries (auto-descargado)
-│   └── ffmpeg-8.0.1-essentials_build/
-│
-├── venv/                     # Entorno virtual de Python
-├── dist/                     # Ejecutable compilado (después de compilar)
-│
-├── install.ps1              # Instalador y compilador unificado
-├── uninstall.ps1           # Desinstalador para testing
-├── INSTALAR.bat            # Wrapper para instalación con doble click
-└── EJECUTAR.bat            # Ejecutor simple para usuarios
+├── transcribe/               # Whisper, trabajos, validación y corrector local
+├── benchmarks/               # Arnés de evaluación reproducible
+├── tests/                    # Pruebas automatizadas
+├── INSTALAR.bat / INSTALAR.sh
+├── install.ps1 / install.sh  # Instaladores y compilación local
+└── DESINSTALAR.* / uninstall.* # Desinstaladores
 ```
+
+`venv/`, `build/`, `dist/` y `ui/web_dist/` son recursos locales generados y no
+están versionados. Algunos son necesarios para ejecutar una instalación ya
+preparada; no deben borrarse mientras estén en uso.
 
 ### Flujo de Datos
 
@@ -48,28 +42,34 @@ Usuario (navegador local)
     ↓
 API local (127.0.0.1)
     ↓
-Servicio de cola (ui/web.py)
+Servicio de cola y validación (ui/web.py, transcribe/media.py)
     ↓
-Event Bus (ui/event_bus.py)
+Worker y gestor del modelo (transcribe/worker.py, model_manager.py)
     ↓
-Worker Thread (transcribe/worker.py)
+FFmpeg + OpenAI Whisper → transcripción original
     ↓
-Whisper Interface (transcribe/whisper_local.py)
-    ↓
-OpenAI Whisper Model
-    ↓
-FFmpeg (conversión de audio/video)
+Corrector local opcional (transcribe/text_correction.py) → copia corregida
 ```
 
 ---
 
 ## 🚀 Instalación para Desarrollo
 
-### Instalación Rápida
+### Instalación con los lanzadores
 
 ```powershell
-.\install.ps1
+.\INSTALAR.bat
 ```
+
+Descarga y extrae el repositorio, o clónalo con Git, antes de ejecutar el
+instalador desde su carpeta. En Linux/macOS, ejecuta `bash INSTALAR.sh`.
+Los lanzadores preparan el entorno y
+solicitan la compilación. Para instalar sin compilar usa `.\install.ps1` en
+Windows o `bash install.sh` en Linux/macOS. Los instaladores descargan
+dependencias y el modelo de corrección recomendado; requieren red y pueden
+necesitar herramientas y permisos del sistema. En Linux/macOS necesitan Node.js
+y npm ya disponibles si la interfaz requiere compilación. El modelo Whisper
+seleccionado se descarga en su primer uso.
 
 En Windows, el instalador comprueba el entorno virtual y repara los archivos necesarios si está incompleto, sin vaciar su carpeta.
 El corrector instala una versión de Transformers compatible con el Python del
@@ -81,16 +81,16 @@ una instalación existente, cierra la aplicación, activa su entorno virtual,
 ejecuta `python -m pip uninstall torchvision` y vuelve a abrirla. No es necesario
 borrar el entorno ni descargar los modelos de nuevo.
 
-### Opciones Avanzadas
-
-### Opciones Avanzadas
-
-#### Opción 1: Ejecutar desde Código Fuente
+### Ejecutar desde código fuente
 
 ```powershell
 .\venv\Scripts\Activate.ps1
 python main.py
 ```
+
+En Linux/macOS: `source venv/bin/activate` y `python main.py`. Prepara antes
+las dependencias con el instalador correspondiente y ten disponibles `ffmpeg`
+y `ffprobe`.
 
 Antes de ejecutar desde el código fuente, instala una versión compatible con Angular 20 (Node.js 20.19+, 22.12+ o 24.x) y compila el frontend:
 
@@ -101,13 +101,18 @@ npm run build
 cd ..
 ```
 
-Los instaladores compilan la interfaz si hace falta; las aplicaciones empaquetadas no requieren Node.js. En Windows, si falta Node.js/npm o la versión no cumple los requisitos del proyecto, el instalador descarga Node.js 26.14.0 desde nodejs.org, verifica su SHA-256 y lo usa temporalmente sin modificar la instalación del sistema. Esto requiere conexión a Internet; Angular 20 no soporta oficialmente Node.js 26. El lanzador espera a que el servicio esté listo y abre Angular en el navegador predeterminado. Usa **Cerrar aplicación** para detener el servicio y cancelar de forma segura cualquier trabajo activo. El servidor escucha únicamente en `127.0.0.1`; los archivos se procesan en este equipo, se transfieren por bloques y las cargas temporales se eliminan al finalizar. Las transcripciones quedan en la carpeta de datos de Transcriptor IA.
+Los instaladores compilan la interfaz si hace falta; las aplicaciones empaquetadas no requieren Node.js. En Windows, si falta Node.js/npm o la versión no cumple los requisitos del proyecto, el instalador descarga Node.js 26.14.0 desde nodejs.org, verifica su SHA-256 y lo usa temporalmente sin modificar la instalación del sistema. Esto requiere conexión a Internet; Angular 20 no soporta oficialmente Node.js 26. La aplicación inicia el servicio local y abre Angular en el navegador predeterminado. Usa **Cerrar aplicación** para detener el servicio y cancelar el trabajo activo. El servidor escucha únicamente en `127.0.0.1`; los archivos se procesan en este equipo, se transfieren por bloques y las cargas temporales se eliminan al finalizar. Las transcripciones quedan en la carpeta de datos de Transcriptor IA.
 
-La aplicación analiza la duración y la pista de audio con `ffprobe`, sin decodificar el archivo completo al añadirlo. Si ejecutas desde código fuente, instala FFmpeg con `ffprobe`; las nuevas compilaciones nativas incluyen ambos. Los errores que solo aparecen al decodificar el contenido se notifican durante la transcripción.
+La aplicación analiza la duración y la pista de audio con `ffprobe`, sin decodificar el archivo completo al añadirlo. Si ejecutas desde código fuente, instala FFmpeg con `ffprobe`; las compilaciones de `packaging/build_native.py` incluyen ambos. Las compilaciones locales mediante los instaladores solo empaquetan FFmpeg si se encuentra en la carpeta local `ffmpeg/`; en caso contrario necesitan los binarios en el sistema. Los errores que solo aparecen al decodificar el contenido se notifican durante la transcripción.
 
-### Opción 2: Crear la aplicación nativa
+### Crear la aplicación nativa
 
-El workflow **Native application builds** compila en runners nativos para Windows x64, macOS Intel, macOS Apple Silicon y Linux x86_64. Solo se ejecuta manualmente: en GitHub, abre **Actions → Native application builds → Run workflow**, selecciona la rama y pulsa **Run workflow**. Cada ejecución compila las cuatro plataformas y ejecuta las pruebas de Python; los artefactos se pueden descargar desde la ejecución. Los commits, las pull requests y los merges no lo ejecutan automáticamente.
+El workflow manual **Native application builds** compila en runners de GitHub
+para Windows x64, macOS Intel, macOS Apple Silicon y Linux x86_64, y ejecuta
+las pruebas de Python. Es una herramienta de desarrollo; para instalar la
+aplicación en un equipo se recomienda descargar el proyecto y ejecutar su
+instalador local, como se explica en [LEEME.md](LEEME.md). Los commits, las pull
+requests y los merges no ejecutan el workflow automáticamente.
 
 Para reproducirlo localmente, instala Node.js 22 y Python 3.11, compila Angular y ejecuta:
 
@@ -123,7 +128,10 @@ python packaging/build_native.py
 
 En Unix, `build_ffmpeg.sh` requiere un compilador C, `make`, `curl`, `tar`, `xz` y `sha256sum`; la build nativa de Windows usa MSYS2/MINGW64. En Linux, instala `dpkg-deb` y `rpmbuild` y ejecuta `python packaging/build_linux_packages.py` para crear `.deb`, `.rpm` y el directorio con `PKGBUILD` para Arch. Las aplicaciones empaquetadas incluyen Python, dependencias, FFmpeg y Angular; no requieren Node.js, Python ni FFmpeg instalados. El modelo Whisper no se incluye: se descarga al realizar la primera transcripción y queda guardado localmente.
 
-Windows se distribuye como ZIP con `TranscriptorIA.exe`, macOS como `.app` en ZIP y Linux como paquetes Debian/RPM o con receta Arch. El paquete Linux se construye en Ubuntu 22.04 y requiere una distribución x86_64 con glibc 2.35 o posterior. No se incluyen certificados de firma ni notarización: Windows SmartScreen puede advertir y macOS Gatekeeper puede requerir autorización manual.
+El workflow genera ZIP para Windows y macOS y paquetes Debian/RPM o una receta
+Arch para Linux. El paquete Linux se construye en Ubuntu 22.04 y requiere una
+distribución x86_64 con glibc 2.35 o posterior. Estos resultados no incluyen
+certificados de firma ni notarización.
 
 La aplicación inicia el backend local y abre Angular en el navegador predeterminado. El selector de sol y luna cambia entre modo claro y oscuro; la preferencia se guarda en el navegador. **Cerrar aplicación** detiene el servicio y cancela el trabajo activo de forma segura. Al cerrar la última pestaña con la X, el backend se detiene cuando expira el heartbeat, normalmente en unos 6 minutos. Una suspensión excepcionalmente larga del navegador puede retrasar o provocar esa detección.
 
@@ -151,7 +159,7 @@ La aplicación inicia el backend local y abre Angular en el navegador predetermi
 - ✅ **Múltiples Formatos**: MP3, WAV, MP4, MOV, FLAC, OGG, M4A, AAC, WMA
 - ✅ **Procesamiento por lotes**: Selecciona o arrastra varios archivos multimedia
 - ✅ **Carpetas completas**: «Añadir carpeta» busca medios también en subcarpetas y conserva esa estructura en `Transcripciones`
-- ✅ **Segmentación Inteligente**: Divide archivos largos automáticamente
+- ✅ **Segmentación opcional**: Divide archivos largos en fragmentos de hasta 60 segundos
 - ✅ **Formatos de Salida**: TXT, SRT, VTT, DOCX, ODT
 - ✅ **Interfaz Angular local**: cola, progreso, pausa/reanudación, cancelación y descarga
 - ✅ **Corrección local**: corrección contextual con descarga independiente del original
@@ -180,9 +188,12 @@ Debajo del estado de cada modelo hay un botón independiente para desinstalarlo,
 con confirmación y sin borrar transcripciones ni cambiar el modelo seleccionado.
 Primero termina o cancela los trabajos pendientes y espera a que finalicen las
 descargas. El corrector también permite eliminar una instalación incompleta.
-Whisper usa la caché `XDG_CACHE_HOME/whisper` o `~/.cache/whisper`, que puede estar
-compartida con otras aplicaciones; se volverá a descargar automáticamente al
-transcribir con ese modelo. El corrector requiere pulsar «Descargar modelo» de nuevo.
+Al iniciar normalmente la aplicación, `app_config.py` establece `XDG_CACHE_HOME`
+en el subdirectorio `models` del directorio de datos, por lo que Whisper usa
+`models/whisper`. Si se utiliza el servicio por separado, sin importar
+`app_config.py`, usa `XDG_CACHE_HOME/whisper` o `~/.cache/whisper`. Puede
+compartirse con otras aplicaciones; Whisper se descargará de nuevo al utilizar
+ese modelo. El corrector requiere pulsar «Descargar modelo» de nuevo.
 
 La instalación muestra sus fases (preparación, descarga, verificación y resultado),
 tiempo transcurrido y un registro desplegable con horas. La barra cuenta archivos
@@ -223,84 +234,81 @@ reconstruido, lo conserva completo sin cambios. Esto no garantiza fidelidad.
 Revisa siempre la versión corregida frente al original y, cuando sea necesario,
 frente al audio. Si la corrección falla, el original permanece disponible.
 
-La selección de carpetas usa la capacidad `webkitdirectory` disponible en navegadores de escritorio actuales. Si el navegador no ofrece esa capacidad, se pueden arrastrar archivos o seleccionarlos individualmente. Solo se encolan los formatos admitidos cuyo contenido se puede decodificar como audio/vídeo; los demás se omiten o muestran un error.
+La selección de carpetas usa la capacidad `webkitdirectory` disponible en navegadores de escritorio actuales. Si el navegador no ofrece esa capacidad, se pueden arrastrar archivos o seleccionarlos individualmente. Se comprueba la extensión y la existencia de una pista de audio con metadatos válidos; errores que solo aparecen al decodificar se notifican durante la transcripción.
 
 ## 📦 ¿Qué Hace el Instalador?
 
-1. ✓ Detecta tu hardware (CPU/GPU NVIDIA)
-2. ✓ Crea entorno virtual de Python
-3. ✓ Instala PyTorch (CPU o CUDA según hardware)
-4. ✓ Instala OpenAI Whisper
-5. ✓ Descarga FFmpeg portable
-6. ✓ Configura el modelo óptimo para tu sistema
-7. ✓ Verifica toda la instalación
-8. ✓ [OPCIONAL] Compila a ejecutable .exe
+1. Prepara la interfaz Angular cuando es necesario.
+2. Detecta el hardware y configura Python, PyTorch, Whisper y el modelo sugerido.
+3. Instala el motor de corrección y descarga el modelo de Qwen recomendado.
+4. Comprueba FFmpeg y, si falta, intenta instalarlo: portable en Windows o mediante
+   el gestor del sistema en Linux/macOS, según disponibilidad.
+5. Guarda la configuración, verifica la instalación y, con los lanzadores
+   `INSTALAR.*` o las opciones de compilación, genera una aplicación local.
+
+La selección del modelo es orientativa, no una garantía de que sea óptimo.
+Si falta una herramienta o falla una descarga, el instalador informa del error.
 
 ## 🎯 Modelos Whisper Disponibles
 
-| Modelo | Tamaño | RAM | Velocidad | Calidad |
-|--------|--------|-----|-----------|---------|
-| tiny   | 75 MB  | 1 GB | ⚡⚡⚡ | ⭐⭐ |
-| base   | 145 MB | 1 GB | ⚡⚡ | ⭐⭐⭐ |
-| **small** | **490 MB** | **2 GB** | **⚡** | **⭐⭐⭐⭐** |
-| medium | 1.5 GB | 5 GB | 🐌 | ⭐⭐⭐⭐⭐ |
-| large  | 3 GB   | 10 GB | 🐌🐌 | ⭐⭐⭐⭐⭐ |
+Se ofrecen `tiny`, `base`, `small`, `medium` y `large` (Whisper large-v3).
+Los modelos más grandes suelen requerir más memoria y tardar más; la precisión
+depende del idioma y del audio. Los perfiles de la interfaz son orientativos,
+no una garantía de velocidad ni calidad para un equipo determinado.
 
-**Recomendado**: `small` para CPU, `medium`/`large` para GPU
+## 📁 Ubicación de archivos
 
-## 📁 Ubicación de Archivos
+| Sistema | Directorio de datos |
+|---|---|
+| Windows | `%APPDATA%\TranscriptorIA` |
+| macOS | `~/Library/Application Support/TranscriptorIA` |
+| Linux | `~/.local/share/TranscriptorIA` |
 
-- **Configuración**: `%APPDATA%\TranscriptorIA\user_config.json`
-- **Modelos Descargados**: `%APPDATA%\TranscriptorIA\models\`
-- **Archivos Temporales**: `%APPDATA%\TranscriptorIA\temp\`
-- **Logs**: `install.log`
+Dentro se encuentran `user_config.json`, `app.log`, `Transcripciones/`,
+`web_uploads/`, `correction_models/` y la caché `models/whisper/`. Las cargas
+temporales se limpian al finalizar los trabajos o cerrar correctamente; una
+interrupción forzosa puede impedirlo. El instalador escribe `install.log` en el
+proyecto y, en Linux/macOS, indica una ruta alternativa si no puede hacerlo.
+El navegador puede guardar copias adicionales en su carpeta de descargas.
 
-## **W** Requisitos del Sistema
+## Requisitos
 
-- **OS**: Windows, macOS (Intel y Apple Silicon) y Linux
-- **Python**: solo para desarrollar, ejecutar desde código fuente o compilar
-- **Node.js/npm**: solo para compilar Angular
-- **PowerShell**: 5.1+
-- **RAM**: 4+ GB (8+ GB recomendado)
-- **Disco**: 2+ GB espacio libre
-- **GPU**: Opcional (NVIDIA con CUDA para modelos grandes)
+- Los artefactos nativos del workflow cubren Windows x64, macOS Intel/Apple
+  Silicon y Linux x86_64; Linux necesita glibc 2.35 o posterior.
+- Los artefactos de `packaging/build_native.py` incluyen Python, la interfaz,
+  FFmpeg y ffprobe; los modelos se descargan por separado.
+- Para ejecutar desde fuentes hacen falta las dependencias Python, FFmpeg y
+  ffprobe. Para compilar la interfaz hacen falta Node.js/npm compatibles.
+- CPU compatible o GPU NVIDIA/CUDA compatible. La memoria y el disco necesarios
+  dependen de los modelos, del audio y de la compilación; el corrector 7B puede
+  superar los 30 GB de RAM al cargarse en CPU.
 
 ---
 
 ## 🐛 Solución de Problemas para Desarrolladores
 
-### Error: "FFmpeg no encontrado"
-```powershell
-Remove-Item -Recurse -Force ffmpeg
-.\install.ps1
+- **FFmpeg/ffprobe no encontrados:** comprueba ambos binarios y su disponibilidad
+  en `PATH` o en los recursos locales. Revisa `app.log` e `install.log`.
+- **Modelo ausente:** Whisper se descarga en el primer uso; en el caso del
+  corrector, pulsa «Descargar modelo» en Configuración. Comprueba red y disco.
+- **Interfaz ausente:** compila `frontend/` con `npm ci` y `npm run build`.
+- **Compilación fallida:** revisa el registro y las dependencias de
+  `packaging/requirements-build.txt`; los instaladores también ofrecen
+  `-CompileOnly` / `--compile-only` y `-Clean` / `--clean`.
+
+Los desinstaladores pueden borrar el directorio de datos, incluidas las
+transcripciones. Haz una copia antes de usarlos; no es necesario borrar todos
+los modelos para diagnosticar un modelo concreto.
+
+### Pruebas
+
+Con el entorno del proyecto preparado:
+
+```bash
+python -m unittest discover -s tests -v
 ```
 
-### Error: "Modelo no encontrado"
-```powershell
-Remove-Item -Recurse -Force $env:APPDATA\TranscriptorIA\models
-```
-
-### Reinstalación Limpia
-```powershell
-.\uninstall.ps1
-.\install.ps1
-```
-
-### Errores de Compilación
-```powershell
-# Limpiar build y recompilar
-.\install.ps1 -CompileOnly -Clean
-
-# Si persiste, reinstalar PyInstaller
-pip uninstall pyinstaller
-pip install pyinstaller==6.17.0
-```
-
-### Depuración de Imports
-```powershell
-# Verificar imports en ejecutable
-.\dist\TranscriptorIA\TranscriptorIA.exe --debug
-```
+Los scripts de pruebas específicos de instaladores se encuentran en `tests/`.
 
 ---
 
