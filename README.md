@@ -154,7 +154,7 @@ La aplicación inicia el backend local y abre Angular en el navegador predetermi
 - ✅ **Segmentación Inteligente**: Divide archivos largos automáticamente
 - ✅ **Formatos de Salida**: TXT, SRT, VTT, DOCX, ODT
 - ✅ **Interfaz Angular local**: cola, progreso, pausa/reanudación, cancelación y descarga
-- ✅ **Corrección local**: formato en párrafos y corrección contextual con descarga independiente del original
+- ✅ **Corrección local**: corrección contextual con descarga independiente del original
 - ✅ **Auto-detección**: Selecciona automáticamente CPU o GPU
 
 ### Formato y corrección de transcripciones
@@ -164,6 +164,8 @@ La corrección se aplica a TXT, DOCX y ODT, automáticamente por defecto o con
 descarga. SRT y VTT no se corrigen ni se modifican. La corrección funciona en
 CPU y puede tardar y consumir varios GB de memoria; su progreso y ETA son
 estimaciones por fragmentos y la cancelación espera al punto de control.
+Se preservan los saltos de línea y párrafos del original: el corrector no crea
+párrafos nuevos automáticamente ni utiliza las pausas o marcas de tiempo del audio.
 
 Los instaladores descargan el modelo local recomendado según la memoria física:
 Qwen2.5 0.5B (aprox. 1 GB) o 1.5B (aprox. 3,1 GB con al menos 16 GiB de RAM).
@@ -214,6 +216,8 @@ esa terminación no puede capturarse desde el propio proceso.
 Los modelos pueden cambiar el significado, inventar u omitir detalles. La
 aplicación descarta algunos cambios sospechosos, conserva los pasajes originales
 afectados y mantiene las correcciones y el formato que superan la validación.
+La validación también rechaza escrituras nuevas dentro de una palabra y
+reformulaciones demasiado diferentes, aunque no puede detectar todos los errores.
 En ese caso muestra un aviso al terminar; si no puede validar el fragmento
 reconstruido, lo conserva completo sin cambios. Esto no garantiza fidelidad.
 Revisa siempre la versión corregida frente al original y, cuando sea necesario,

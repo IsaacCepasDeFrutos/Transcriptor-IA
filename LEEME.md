@@ -58,7 +58,8 @@ iniciarla con «Dar forma al texto» tras la transcripción y descargar el resul
 por separado; el original se conserva. Los subtítulos SRT y VTT no se modifican.
 La configuración permite elegir otro modelo: si falta, se pide confirmación para
 descargarlo. La corrección funciona sin conexión después de la descarga, usa CPU
-y puede requerir varios GB de memoria. El modelo puede equivocarse o alterar
+y puede requerir varios GB de memoria. Conserva los saltos y párrafos existentes,
+sin crear párrafos nuevos automáticamente. El modelo puede equivocarse o alterar
 detalles: compara siempre el texto corregido con el original.
 4. **Haz click en "Iniciar cola"**
 5. **Espera** a que termine (el tiempo depende de la duración del archivo)

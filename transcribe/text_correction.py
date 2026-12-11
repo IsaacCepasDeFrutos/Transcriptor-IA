@@ -219,22 +219,22 @@ def read_document(path):
         return path.read_text(encoding="utf-8")
     if path.suffix.lower() == ".docx":
         from docx import Document
-        return "\n".join(paragraph.text for paragraph in Document(path).paragraphs)
+        return "\n\n".join(paragraph.text for paragraph in Document(path).paragraphs)
     if path.suffix.lower() == ".odt":
         from odf.opendocument import load
         from odf.text import P
         from odf.teletype import extractText
-        return "\n".join(extractText(paragraph) for paragraph in load(str(path)).getElementsByType(P))
+        return "\n\n".join(extractText(paragraph) for paragraph in load(str(path)).getElementsByType(P))
     raise ValueError("La corrección solo está disponible para TXT, DOCX y ODT.")
 
 
 def write_document(path, text):
     path = Path(path)
-    paragraphs = [part.strip() for part in re.split(r"\n\s*\n", text) if part.strip()]
-    if not paragraphs:
+    if not text.strip():
         raise ValueError("El texto corregido está vacío.")
+    paragraphs = text.split("\n\n")
     if path.suffix.lower() == ".txt":
-        path.write_text("\n\n".join(paragraphs), encoding="utf-8")
+        path.write_text(text, encoding="utf-8")
     elif path.suffix.lower() == ".docx":
         from docx import Document
         document = Document()
@@ -268,6 +268,19 @@ def _normalized_words(value):
     return re.findall(r"[^\W_]+", normalized)
 
 
+def _letter_scripts(value):
+    scripts = set()
+    for char in unicodedata.normalize("NFKD", value):
+        if not unicodedata.category(char).startswith("L"):
+            continue
+        name = unicodedata.name(char, "")
+        if name.startswith(("CJK ", "IDEOGRAPHIC ")):
+            scripts.add("CJK")
+        elif name:
+            scripts.add(name.split()[0])
+    return scripts
+
+
 def validate_correction(original, corrected):
     timestamp_pattern = r"\[\d+(?:\.\d+)?s\s*-\s*\d+(?:\.\d+)?s\]"
     if re.findall(timestamp_pattern, original) != re.findall(timestamp_pattern, corrected):
@@ -283,7 +296,9 @@ def validate_correction(original, corrected):
         if operation == "replace":
             old = "".join(before[start:end])
             new = "".join(after[new_start:new_end])
-            if SequenceMatcher(None, old, new, autojunk=False).ratio() < 0.6:
+            if _letter_scripts(new) - _letter_scripts(old):
+                raise UnsafeCorrectionError("El modelo introdujo caracteres de otra escritura.")
+            if SequenceMatcher(None, old, new, autojunk=False).ratio() < 0.8:
                 raise UnsafeCorrectionError("El modelo cambió demasiado el texto; se conserva la transcripción original.")
 
 
@@ -353,6 +368,25 @@ def retain_safe_corrections(original, corrected) -> CorrectionResult:
     return CorrectionResult(result, has_rejected_changes=True)
 
 
+def _remove_model_line_breaks(original, corrected):
+    words = _normalized_words(original)
+    source_words = set(words)
+    source_pairs = set(zip(words, words[1:]))
+
+    def replace_break(match):
+        left, right = match.group(1), match.group(2)
+        left_word = "".join(_normalized_words(left))
+        right_word = "".join(_normalized_words(right))
+        joined = left_word + right_word
+        separator = "" if joined in source_words and (left_word, right_word) not in source_pairs else " "
+        return left + separator + right
+
+    pattern = r"([^\W_]+)[ \t]*[\r\n]+[ \t]*([^\W_]+)"
+    while re.search(pattern, corrected):
+        corrected = re.sub(pattern, replace_break, corrected)
+    return re.sub(r"\s*[\r\n]+\s*", " ", corrected)
+
+
 def split_text(text, tokenizer, max_tokens=256):
     offsets = tokenizer(text, add_special_tokens=False, return_offsets_mapping=True)["offset_mapping"]
     chunks = []
@@ -419,10 +453,16 @@ def correct_text(text, directory, progress, cancelled) -> CorrectionResult:
         use_safetensors=True, torch_dtype=torch.float32,
     )
     model.eval()
-    chunks = split_text(text, tokenizer)
+    chunks = [
+        chunk
+        for line in re.split(r"\r\n|\r|\n", text)
+        if line.strip()
+        for chunk in split_text(line, tokenizer)
+    ]
     output = []
     has_rejected_changes = False
     started = time.monotonic()
+    source_position = 0
     for index, source in enumerate(chunks):
         if cancelled():
             raise InterruptedError("Corrección cancelada.")
@@ -431,10 +471,9 @@ def correct_text(text, directory, progress, cancelled) -> CorrectionResult:
         progress(index / len(chunks), eta, f"Corrigiendo fragmento {index + 1} de {len(chunks)}")
         messages = [
             {"role": "system", "content": (
-                "Corrige únicamente errores ortográficos evidentes y añade párrafos. Mantén todas "
-                "las palabras correctas, el sujeto, tiempo y persona gramatical de los verbos y cada "
-                "dato. No inventes palabras, no resumas ni omitas detalles. Responde solo con el "
-                "texto corregido, sin comillas, en el idioma original."
+                "Corrige solo la ortografía y puntuación del texto. No traduzcas, no añadas ni "
+                "elimines palabras, no cambies el significado ni los saltos de línea. Devuelve "
+                "únicamente el texto corregido."
             )},
             {"role": "user", "content": "Yo teno que envíar el correo."},
             {"role": "assistant", "content": "Yo tengo que enviar el correo."},
@@ -453,17 +492,24 @@ def correct_text(text, directory, progress, cancelled) -> CorrectionResult:
         corrected = tokenizer.decode(generated, skip_special_tokens=True).strip()
         if not corrected:
             raise RuntimeError("El modelo devolvió un fragmento vacío.")
+        if re.search(r"[\r\n]", corrected):
+            corrected = _remove_model_line_breaks(source, corrected)
+            has_rejected_changes = True
         progress(index / len(chunks), eta, f"Validando fragmento {index + 1} de {len(chunks)}")
         correction = retain_safe_corrections(source, corrected)
         has_rejected_changes = has_rejected_changes or correction.has_rejected_changes
+        source_start = text.index(source, source_position)
+        output.append(text[source_position:source_start])
         output.append(correction.text)
+        source_position = source_start + len(source)
         completed = (index + 1) / len(chunks)
         elapsed = time.monotonic() - started
         message = "Corrigiendo texto"
         if has_rejected_changes:
             message += " (se conservaron pasajes originales por cambios dudosos)"
         progress(completed, elapsed * (1 - completed) / completed, message)
-    result = "\n\n".join(output)
+    output.append(text[source_position:])
+    result = "".join(output)
     if re.findall(r"\d+", text) != re.findall(r"\d+", result):
         raise RuntimeError("El modelo alteró cifras de la transcripción; revisa el resultado original.")
     timestamp_pattern = r"\[\d+(?:\.\d+)?s\s*-\s*\d+(?:\.\d+)?s\]"

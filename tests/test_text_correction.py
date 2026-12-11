@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from packaging.requirements import Requirement
 
-from transcribe.text_correction import MODELS, CorrectionResult, correction_error_message, install_model, model_installed, read_document, retain_safe_corrections, split_text, validate_correction, write_document
+from transcribe.text_correction import MODELS, CorrectionResult, correct_text, correction_error_message, install_model, model_installed, read_document, retain_safe_corrections, split_text, validate_correction, write_document
 from ui.event_bus import EventType
 from ui.web import TranscriptionService, _validate_settings
 from tests.test_web import FakeWorker
@@ -89,6 +89,71 @@ class DocumentTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             validate_correction("No debe reiniciarse.", "Debe reiniciarse.")
 
+    def test_rejects_foreign_script_inside_a_similar_word(self):
+        result = retain_safe_corrections(
+            "Todos devemos llegar en una hora.",
+            "Todos debemos llegar en una horaあ.",
+        )
+        self.assertEqual(result.text, "Todos debemos llegar en una hora.")
+        self.assertTrue(result.has_rejected_changes)
+        validate_correction("これは日本語です。", "これは日本語です。")
+
+    def test_does_not_replace_a_word_with_another_script_in_multilingual_text(self):
+        result = retain_safe_corrections("Hola 東京.", "Holaあ 東京.")
+        self.assertEqual(result.text, "Hola 東京.")
+        self.assertTrue(result.has_rejected_changes)
+
+    def test_rejects_rephrasing_but_retains_an_independent_typo_fix(self):
+        result = retain_safe_corrections(
+            "Todos devemos asistir. La reunión empieza a las 14:30.",
+            "Todos debemos asistir. La reunión comienza a las 14:30.",
+        )
+        self.assertEqual(result.text, "Todos debemos asistir. La reunión empieza a las 14:30.")
+        self.assertTrue(result.has_rejected_changes)
+
+    def test_correction_preserves_chunk_and_line_boundaries(self):
+        import torch
+
+        class FakeTokenizer:
+            eos_token_id = 0
+
+            def __call__(self, value, **_kwargs):
+                return {"offset_mapping": [(index, index + 1) for index in range(len(value))]}
+
+            def encode(self, value, **_kwargs):
+                return list(value)
+
+            def apply_chat_template(self, messages, **_kwargs):
+                self.source = messages[-1]["content"]
+                return torch.tensor([[1]])
+
+            def decode(self, generated, **_kwargs):
+                return "".join(chr(item) for item in generated.tolist() if item)
+
+        tokenizer = FakeTokenizer()
+
+        class FakeModel:
+            def eval(self):
+                pass
+
+            def generate(self, inputs, **_kwargs):
+                proposal = tokenizer.source
+                if self.add_line_breaks:
+                    proposal = proposal.replace("palabra", "pala\nbra").replace("al menos", "al\nmenos")
+                return torch.tensor([[1] + [ord(char) for char in proposal] + [0]])
+
+        text = ("palabra " * 40).rstrip() + "\n\nal menos y almenos."
+        for add_line_breaks in (False, True):
+            with self.subTest(add_line_breaks=add_line_breaks):
+                model = FakeModel()
+                model.add_line_breaks = add_line_breaks
+                with patch("transformers.AutoTokenizer.from_pretrained", return_value=tokenizer), patch(
+                    "transformers.AutoModelForCausalLM.from_pretrained", return_value=model
+                ):
+                    result = correct_text(text, ".", lambda *_args: None, lambda: False)
+                self.assertEqual(result.text, text)
+                self.assertEqual(result.has_rejected_changes, add_line_breaks)
+
     def test_corrected_documents_have_separate_paragraphs(self):
         from docx import Document
         from odf.opendocument import load
@@ -107,6 +172,26 @@ class DocumentTests(unittest.TestCase):
                         self.assertEqual(len(load(str(path)).getElementsByType(P)), 2)
                     else:
                         self.assertEqual(path.read_text(encoding="utf-8"), "Primer párrafo.\n\nSegundo párrafo.")
+
+    def test_document_round_trip_preserves_lines_and_paragraphs(self):
+        sources = (
+            "Primera línea.\nSegunda línea.\n\nOtro párrafo.",
+            "Uno.\n\n\n\nDos.\n",
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            for source in sources:
+                for suffix in (".txt", ".docx", ".odt"):
+                    with self.subTest(source=source, suffix=suffix):
+                        path = Path(temp) / ("result" + suffix)
+                        write_document(path, source)
+                        self.assertEqual(read_document(path), source)
+
+    def test_txt_preserves_existing_blank_lines(self):
+        source = "Uno.\n\n\nDos.\n"
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "result.txt"
+            write_document(path, source)
+            self.assertEqual(read_document(path), source)
 
     def test_partial_correction_preserves_unclear_phrase_and_keeps_typo_fix_and_paragraph(self):
         original = "Todos devemos traerlo. Es un diocet naming. Hasta mañana."
