@@ -95,6 +95,10 @@ y npm ya disponibles si la interfaz requiere compilación. El modelo Whisper
 seleccionado se descarga en su primer uso.
 
 En Windows, el instalador comprueba el entorno virtual y repara los archivos necesarios si está incompleto, sin vaciar su carpeta.
+Si el Python detectado no puede cargar su biblioteca estándar o `venv`, descarga
+Python 3.11.9 desde NuGet en `pythonenv-3.11.9` dentro del proyecto, sin modificar
+la instalación de Python del sistema. Esta alternativa necesita Internet y debe
+conservarse mientras se use el entorno virtual creado con ella.
 El corrector instala una versión de Transformers compatible con el Python del
 entorno virtual, también cuando se reutiliza un entorno con Python 3.14.
 Los instaladores retiran `torchvision` del entorno virtual: no es necesario para

@@ -57,6 +57,14 @@ jobs:
             packaging/requirements-build.txt
             packaging/requirements-runtime.txt
 
+      - name: Test Windows installer Python detection
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./tests/test_install_python.ps1
+          ./tests/test_install_venv_output.ps1
+          ./tests/test_install_venv.ps1
+
       - name: Install Linux package builders
         if: runner.os == 'Linux'
         run: |

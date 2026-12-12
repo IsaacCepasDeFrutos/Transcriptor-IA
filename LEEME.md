@@ -150,7 +150,10 @@ haz una copia de tus transcripciones antes de ejecutarlos y revisa sus mensajes.
 - **Instalación fallida:** consulta `install.log` en el directorio del proyecto;
   si falla la creación del entorno virtual en Windows, revisa las líneas
   `Python venv` para conocer el error de Python. Comprueba los permisos, el
-  espacio disponible y la instalación de Python según el mensaje. En
+  espacio disponible y la instalación de Python según el mensaje. Si Python no
+  puede cargar su biblioteca estándar, el instalador intenta descargar una
+  copia local; necesita Internet. Si también falla, revisa `PYTHONHOME` y
+  `PYTHONPATH` y el diagnóstico de `install.log`. En
   Linux/macOS el instalador indica otra ruta si no puede escribir allí.
 - **No se abre la aplicación:** comprueba que la instalación haya terminado y
   vuelve a ejecutar el lanzador de tu sistema desde la carpeta del proyecto.
