@@ -249,9 +249,17 @@ function New-VirtualEnvironment {
     }
 
     try {
-        python -m venv $venvPath
-        if ($LASTEXITCODE -ne 0) {
-            throw "La creacion o reparacion del entorno virtual fallo con codigo $LASTEXITCODE."
+        $output = & {
+            $ErrorActionPreference = "Continue"
+            $PSNativeCommandUseErrorActionPreference = $false
+            python -m venv $venvPath 2>&1
+        }
+        $exitCode = $LASTEXITCODE
+        foreach ($line in $output) {
+            Write-Log "Python venv: $line"
+        }
+        if ($exitCode -ne 0) {
+            throw "La creacion o reparacion del entorno virtual fallo con codigo $exitCode. Consulta la salida de Python venv en install.log."
         }
         if (-not (Test-VirtualEnvironment -VenvPath $venvPath)) {
             throw "El entorno virtual sigue incompleto o no funciona despues de su creacion o reparacion."
