@@ -490,7 +490,10 @@ export class AppComponent implements OnInit, OnDestroy {
       return;
     }
     this.api.heartbeat(this.clientId).subscribe({
-      error: (error: unknown) => this.setNotice([this.errorMessage(error)], true),
+      error: (error: unknown) => {
+        this.connectionErrorMessage = this.errorMessage(error);
+        this.setNotice([this.connectionErrorMessage], true);
+      },
     });
   }
 

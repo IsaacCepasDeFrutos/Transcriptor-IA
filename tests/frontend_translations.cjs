@@ -62,7 +62,7 @@ const { AppComponent } = load('app.component', {
   '@angular/common/http': { HttpErrorResponse, HttpEventType: {}, HttpResponse: class {} },
   '@angular/common': { CommonModule: {} },
   '@angular/forms': { FormsModule: {} },
-  rxjs: {},
+  rxjs: { firstValueFrom: value => value },
   './info-tip.component': { InfoTipComponent: class {} },
   './translations': { Translations },
   './transcription-api.service': { TranscriptionApiService: class {} },
@@ -85,4 +85,30 @@ const diagnostic = 'segment 2/9; rejected: 3';
 assert.equal(component.render(component.errorMessage(new Error(diagnostic))), diagnostic);
 translations.setLanguage('es');
 assert.equal(component.render(component.errorMessage(new Error(diagnostic))), diagnostic);
-console.log('Frontend translation runtime checks passed');
+
+async function checkConnectionRecovery() {
+  const error = new Error('connection failed');
+  const state = { settings: {} };
+  component.api = {
+    getState: () => Promise.reject(error),
+    heartbeat: () => ({ subscribe: ({ error: onError }) => onError(error) }),
+  };
+  await component.refresh();
+  component.sendHeartbeat();
+  assert.equal(component.notice.length, 1);
+  component.api.getState = () => Promise.resolve(state);
+  await component.refresh();
+  assert.equal(component.connectionState, 'connected');
+  assert.equal(component.notice.length, 0);
+
+  component.sendHeartbeat();
+  component.showNotice('notice.processing_started');
+  await component.refresh();
+  assert.equal(component.notice.length, 1);
+  assert.equal(component.render(component.notice[0]), ES['notice.processing_started']);
+}
+
+checkConnectionRecovery().then(() => console.log('Frontend translation runtime checks passed')).catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});
