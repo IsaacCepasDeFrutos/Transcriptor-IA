@@ -272,7 +272,8 @@ footer { max-width: 1550px; margin: 0 auto; padding: 18px 30px 28px; color: #777
 @media (max-width: 680px) {
   .page { display: block; padding-bottom: 70px; }
   .sidebar { position: static; height: auto; padding: 14px 16px; border-right: 0; border-bottom: 1px solid #e6e6eb; }
-  .sidebar-caption, .sidebar-help { display: none; }
+  .sidebar-caption { display: none; }
+  .sidebar-help { margin: 12px 7px 0; padding-top: 12px; }
   .navigation { position: fixed; z-index: 20; right: 0; bottom: 0; left: 0; display: flex; justify-content: space-around; padding: 7px 8px max(7px, env(safe-area-inset-bottom)); border-top: 1px solid #e6e6eb; background: white; }
   .navigation a, .navigation a.nav-primary { min-height: 42px; justify-content: center; padding: 7px 9px; background: transparent; font-size: .82rem; }
   .navigation a > span:first-child { display: none; }
