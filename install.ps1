@@ -99,8 +99,9 @@ function Test-InternetConnection {
 # --------------------------------------------------
 
 function Get-PythonVersion {
+    param([string]$PythonExe = "python")
     try {
-        $versionOutput = python --version 2>&1
+        $versionOutput = & $PythonExe --version 2>&1
         if ($versionOutput -match "Python (\d+\.\d+\.\d+)") {
             return [version]$matches[1]
         }
@@ -108,6 +109,62 @@ function Get-PythonVersion {
         return $null
     }
     return $null
+}
+
+function Test-PythonRuntime {
+    param([string]$PythonExe)
+
+    try {
+        $output = & {
+            $ErrorActionPreference = "Continue"
+            $PSNativeCommandUseErrorActionPreference = $false
+            & $PythonExe -c "import encodings, venv, ensurepip" 2>&1
+        }
+        $exitCode = $LASTEXITCODE
+        if ($exitCode -ne 0) {
+            foreach ($line in $output) { Write-Log "Diagnostico Python: $line" -Level WARN }
+            return $false
+        }
+        return $true
+    } catch {
+        Write-Log "No se pudo iniciar Python: $($_.Exception.Message)" -Level WARN
+        return $false
+    }
+}
+
+function Install-LocalPython {
+    $version = "3.11.9"
+    $localDir = Join-Path $PSScriptRoot "pythonenv-$version"
+    $pythonExe = Join-Path $localDir "tools\python.exe"
+
+    if (Test-Path $localDir) {
+        if ((Test-Path $pythonExe -PathType Leaf) -and (Test-PythonRuntime $pythonExe)) {
+            return $pythonExe
+        }
+        throw "El Python local en $localDir no funciona. Revisa esa carpeta antes de volver a instalar; no se ha borrado."
+    }
+
+    $tempDir = Join-Path $PSScriptRoot ("pythonenv-download-" + [guid]::NewGuid().ToString("N"))
+    $archive = Join-Path $tempDir "python.zip"
+    $extracted = Join-Path $tempDir "package"
+    $createdTemp = $false
+    try {
+        New-Item -ItemType Directory -Path $tempDir -ErrorAction Stop | Out-Null
+        $createdTemp = $true
+        Write-Log "Descargando Python $version local desde NuGet..."
+        Invoke-WithRetry -OperationName "Descarga de Python local" -ScriptBlock {
+            Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/python/$version" -OutFile $archive -UseBasicParsing -TimeoutSec 300
+        }
+        Expand-Archive -LiteralPath $archive -DestinationPath $extracted -ErrorAction Stop
+        $downloadedPython = Join-Path $extracted "tools\python.exe"
+        if (-not (Test-Path $downloadedPython -PathType Leaf) -or -not (Test-PythonRuntime $downloadedPython)) {
+            throw "El Python local descargado no puede iniciar. Revisa el diagnostico en install.log y las variables PYTHONHOME y PYTHONPATH."
+        }
+        Move-Item -LiteralPath $extracted -Destination $localDir -ErrorAction Stop
+        return $pythonExe
+    } finally {
+        if ($createdTemp -and (Test-Path $tempDir)) { Remove-Item -LiteralPath $tempDir -Recurse -Force }
+    }
 }
 
 function Test-PythonCompatibility {
@@ -203,6 +260,21 @@ function Initialize-PythonEnvironment {
         throw "Python no se pudo instalar o no esta en PATH"
     }
     
+    $pythonCmd = Get-Command python -ErrorAction Stop
+    if (-not (Test-PythonRuntime $pythonCmd.Source)) {
+        Write-Log "Python $($pythonCmd.Source) no puede cargar su biblioteca estandar o venv. Se usara una copia local sin modificar la instalacion existente." -Level WARN
+        $localPython = Install-LocalPython
+        $env:Path = (Split-Path $localPython -Parent) + ";" + $env:Path
+        if (-not (Test-PythonRuntime $localPython)) {
+            throw "El Python local no puede iniciar. Revisa el diagnostico en install.log y las variables PYTHONHOME y PYTHONPATH."
+        }
+        $script:BootstrapPython = $localPython
+        $pythonVersion = Get-PythonVersion -PythonExe $localPython
+        if (-not $pythonVersion) {
+            throw "No se pudo obtener la version del Python local."
+        }
+        Write-Log "Usando Python local: $localPython" -Level INFO
+    }
     Write-Log "Python configurado: $pythonVersion" -Level SUCCESS
 }
 
@@ -249,10 +321,11 @@ function New-VirtualEnvironment {
     }
 
     try {
+        $pythonCommand = if ($script:BootstrapPython) { $script:BootstrapPython } else { "python" }
         $output = & {
             $ErrorActionPreference = "Continue"
             $PSNativeCommandUseErrorActionPreference = $false
-            python -m venv $venvPath 2>&1
+            & $pythonCommand -m venv $venvPath 2>&1
         }
         $exitCode = $LASTEXITCODE
         foreach ($line in $output) {

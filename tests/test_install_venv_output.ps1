@@ -49,7 +49,14 @@ try {
         $result = New-VirtualEnvironment
         if ($result -ne ".\venv" -or $result -is [array]) { throw "La salida de Python contamino la ruta devuelta." }
         if (-not ($script:logs -match "error de prueba")) { throw "No se registro stderr en caso de exito." }
+
+        $script:usedBootstrap = $false
+        $script:BootstrapPython = "localPython"
+        function localPython { $script:usedBootstrap = $true; python }
+        $result = New-VirtualEnvironment
+        if (-not $script:usedBootstrap) { throw "No se uso el Python local para crear el entorno virtual." }
     } finally {
+        $script:BootstrapPython = $null
         Pop-Location
     }
 } finally {
