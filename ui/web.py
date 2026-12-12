@@ -277,7 +277,7 @@ class TranscriptionService:
                 self._jobs[job_id] = {
                     "id": job_id, "name": safe_path.as_posix(), "path": target,
                     "staging": staging, "status": "queued", "progress": 0.0,
-                    "message": "En cola", "eta": None, "output": None,
+                    "message": "En cola", "message_is_detail": False, "eta": None, "output": None,
                     "error": None, "logs": [], "worker": None,
                     "validation": validation,
                     "cancel_requested": False,
@@ -452,6 +452,7 @@ class TranscriptionService:
         record["correction_model"] = model
         record["correction_status"] = "queued"
         record["correction_message"] = "En cola"
+        record["correction_message_is_detail"] = False
         record["correction_progress"] = 0.0
         record["correction_eta"] = None
         record["correction_error"] = None
@@ -476,6 +477,7 @@ class TranscriptionService:
             record["correction_cancel"].set()
             record["correction_status"] = "cancelled" if record["correction_status"] == "queued" else "cancelling"
             record["correction_message"] = "Cancelada" if record["correction_status"] == "cancelled" else "Cancelando"
+            record["correction_message_is_detail"] = False
             self._log_correction(record, "Cancelación solicitada; se aplicará en el siguiente punto de control.")
 
     def _dispatch(self):
@@ -499,6 +501,7 @@ class TranscriptionService:
                 else:
                     record["status"] = "running"
                     record["message"] = "Iniciando"
+                    record["message_is_detail"] = False
                 self._active_id = job_id
             try:
                 if correction:
@@ -513,6 +516,7 @@ class TranscriptionService:
                     if correction:
                         record["correction_status"] = "error"
                         record["correction_message"] = "Error de corrección"
+                        record["correction_message_is_detail"] = False
                         record["correction_error"] = correction_error_message(exc, record["correction_model"])
                         if record["correction_error"] != str(exc):
                             self._log_correction(record, f"Detalle técnico: {type(exc).__name__}: {exc}", logging.ERROR)
@@ -522,6 +526,7 @@ class TranscriptionService:
                         record["status"] = "error"
                         record["error"] = str(exc)
                         record["message"] = "Error"
+                        record["message_is_detail"] = False
             finally:
                 with self._lock:
                     if correction:
@@ -544,6 +549,7 @@ class TranscriptionService:
                 record["correction_progress"] = value
                 record["correction_eta"] = eta
                 record["correction_message"] = message
+                record["correction_message_is_detail"] = True
 
         try:
             self._log_correction(record, f"Leyendo el documento original. Modelo seleccionado: {name}.")
@@ -571,6 +577,7 @@ class TranscriptionService:
                 record["correction_status"] = "done"
                 record["correction_message"] = "Completada"
                 record["correction_has_rejected_changes"] = result.has_rejected_changes
+                record["correction_message_is_detail"] = result.has_rejected_changes
                 if result.has_rejected_changes:
                     record["correction_message"] = (
                         "Completada con aviso: se descartaron cambios dudosos y se conservaron los pasajes originales."
@@ -585,6 +592,7 @@ class TranscriptionService:
             with self._lock:
                 record["correction_status"] = "cancelled"
                 record["correction_message"] = "Cancelada"
+                record["correction_message_is_detail"] = False
                 record["correction_eta"] = None
                 self._log_correction(record, "Corrección cancelada. El original se conserva.")
 
@@ -633,6 +641,7 @@ class TranscriptionService:
                     record["status"] = "error"
                     record["error"] = job.error or "El worker terminó sin completar la transcripción."
                     record["message"] = "Error"
+                record["message_is_detail"] = False
             if record["status"] in {"error", "cancelled"}:
                 self._models.release()
             elif not self._stopping and settings["auto_correct"] and record["output"] and record["output"].suffix.lower() in {".txt", ".docx", ".odt"}:
@@ -655,6 +664,8 @@ class TranscriptionService:
                 payload = event.payload or {}
                 record["progress"] = max(0.0, min(1.0, float(payload.get("progress", record["progress"]))))
                 record["message"] = str(payload.get("status", record["message"]))
+                if "status" in payload:
+                    record["message_is_detail"] = True
                 record["eta"] = payload.get("eta")
             elif event.type == EventType.ERROR:
                 if record["cancel_requested"]:
@@ -662,9 +673,11 @@ class TranscriptionService:
                 else:
                     record["status"], record["message"] = "error", "Error"
                     record["error"] = str(event.payload)
+                record["message_is_detail"] = False
             elif event.type == EventType.DONE:
                 self._save_output(record, event.payload.get_output_path())
                 record["status"], record["progress"], record["message"] = "done", 1.0, "Completado"
+                record["message_is_detail"] = False
 
     def _save_output(self, record, source):
         source = Path(source)
@@ -703,6 +716,7 @@ class TranscriptionService:
                 progress_pct=(job.progress * 100) if job else 0,
             )
             record["status"], record["message"] = "paused", "Pausado"
+            record["message_is_detail"] = False
 
     def resume(self, job_id):
         with self._lock:
@@ -711,16 +725,19 @@ class TranscriptionService:
                 raise ValueError("El trabajo no está pausado.")
             record["worker"].resume()
             record["status"], record["message"] = "running", "Reanudando"
+            record["message_is_detail"] = False
 
     def cancel(self, job_id):
         with self._lock:
             record = self._require_job(job_id)
             if record["status"] == "queued":
                 record["status"], record["message"] = "cancelled", "Cancelado"
+                record["message_is_detail"] = False
                 staging = record["staging"]
             elif record["status"] in {"running", "paused"}:
                 record["cancel_requested"] = True
                 record["status"], record["message"] = "cancelling", "Cancelando"
+                record["message_is_detail"] = False
                 if record.get("worker"):
                     record["worker"].cancel()
                 return
@@ -752,6 +769,7 @@ class TranscriptionService:
                     "id": record["id"], "name": record["name"],
                     "status": record["status"], "progress": record["progress"],
                     "message": record["message"], "eta": record["eta"],
+                    "message_is_detail": record.get("message_is_detail", True),
                     "output_name": record["output"].name if record["output"] else None,
                     "error": record["error"], "logs": list(record["logs"]),
                     "correction_status": record["correction_status"],
@@ -759,6 +777,7 @@ class TranscriptionService:
                     "correction_eta": record["correction_eta"],
                     "correction_error": record["correction_error"],
                     "correction_message": record.get("correction_message", ""),
+                    "correction_message_is_detail": record.get("correction_message_is_detail", True),
                     "correction_model": record.get("correction_model"),
                     "correction_logs": list(record["correction_logs"]),
                     "correction_has_rejected_changes": record["correction_has_rejected_changes"],
@@ -800,11 +819,13 @@ class TranscriptionService:
                         record["correction_status"] = "cancelled"
                 if record["status"] == "queued":
                     record["status"], record["message"] = "cancelled", "Cancelado al cerrar"
+                    record["message_is_detail"] = False
             if self._worker:
                 if self._active_id and self._jobs[self._active_id]["status"] in {"running", "paused"}:
                     record = self._jobs[self._active_id]
                     record["cancel_requested"] = True
                     record["status"], record["message"] = "cancelling", "Cancelando al cerrar"
+                    record["message_is_detail"] = False
                 self._worker.cancel()
             dispatcher = self._dispatcher
         if dispatcher and dispatcher.is_alive() and dispatcher is not threading.current_thread():

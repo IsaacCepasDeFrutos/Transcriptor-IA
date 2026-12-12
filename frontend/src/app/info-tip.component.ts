@@ -1,4 +1,5 @@
 import { ChangeDetectorRef, Component, ElementRef, HostListener, Input, inject } from '@angular/core';
+import { Translations } from './translations';
 
 @Component({
   selector: 'app-info-tip',
@@ -17,7 +18,7 @@ import { ChangeDetectorRef, Component, ElementRef, HostListener, Input, inject }
         <button
           type="button"
           class="info-tip__button"
-          [attr.aria-label]="'Más información sobre ' + topic"
+          [attr.aria-label]="translations.t('tooltip.more_info', { topic })"
           [attr.aria-describedby]="tooltipId"
           [attr.aria-expanded]="isOpen"
           [attr.aria-controls]="tooltipId"
@@ -39,6 +40,7 @@ import { ChangeDetectorRef, Component, ElementRef, HostListener, Input, inject }
   styleUrl: './info-tip.component.css',
 })
 export class InfoTipComponent {
+  readonly translations = inject(Translations);
   private static nextId = 0;
   private readonly changeDetector = inject(ChangeDetectorRef);
 

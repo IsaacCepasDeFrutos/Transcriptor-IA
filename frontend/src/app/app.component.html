@@ -1,5 +1,5 @@
 <div class="page">
-  <aside class="sidebar" aria-label="Navegación principal">
+  <aside class="sidebar" [attr.aria-label]="t('nav.main')">
     <a class="brand" href="#transcribir">
       <span class="brand-icon" aria-hidden="true">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
@@ -8,66 +8,70 @@
       </span>
       <span>Transcriptor IA</span>
     </a>
-    <span class="sidebar-caption">TU ESPACIO LOCAL</span>
-    <nav class="navigation" aria-label="Secciones">
-      <a class="nav-primary" href="#transcribir"><span aria-hidden="true">↗</span> Transcribir</a>
-      <a href="#cola"><span aria-hidden="true">☰</span> Cola de trabajos <span class="nav-count">{{ state.jobs.length }}</span></a>
-      <a href="#configuracion"><span aria-hidden="true">⚙</span> Preferencias</a>
+    <span class="connection" [class.connecting]="connectionState === 'connecting'" [class.disconnected]="connectionState === 'disconnected'" role="status">
+      <span class="connection-dot" aria-hidden="true"></span>
+      {{ t(connectionState === 'connected' ? 'connection.connected' : connectionState === 'disconnected' ? 'connection.disconnected' : 'connection.connecting') }}
+    </span>
+    <span class="sidebar-caption">{{ t('nav.workspace_caption') }}</span>
+    <nav class="navigation" [attr.aria-label]="t('nav.sections')">
+      <a class="nav-primary" href="#transcribir"><span aria-hidden="true">↗</span> {{ t('nav.transcribe') }}</a>
+      <a href="#cola"><span aria-hidden="true">☰</span> {{ t('nav.queue') }} <span class="nav-count">{{ state.jobs.length }}</span></a>
+      <a href="#configuracion"><span aria-hidden="true">⚙</span> {{ t('nav.preferences') }}</a>
     </nav>
     <div class="sidebar-help">
-      <strong>¿Necesitas ayuda?</strong>
-      <p>Consulta los formatos y ajustes en cada sección.</p>
-      <a class="button secondary" href="#configuracion">Ver ajustes</a>
+      <strong>{{ t('help.title') }}</strong>
+      <p>{{ t('help.description') }}</p>
+      <a class="button secondary" href="https://github.com/IsaacCepasDeFrutos/Transcriptor-IA/issues" target="_blank" rel="noopener noreferrer">{{ t('help.report') }}</a>
     </div>
   </aside>
 
   <div class="workspace">
     <header class="topbar">
-      <span>Espacio de trabajo</span>
+      <span>{{ t('workspace.title') }}</span>
       <div class="topbar-actions">
-        <label class="theme-toggle" title="Cambiar apariencia">
+        <select class="language-select" [attr.aria-label]="t('language.interface')" [value]="translations.language" (change)="translations.setLanguage($any($event.target).value)">
+          <option value="es">🇪🇸 Español</option>
+          <option value="en">🇬🇧 English</option>
+        </select>
+        <label class="theme-toggle" [attr.title]="t('theme.change')">
           <svg class="theme-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/>
           </svg>
-          <input class="visually-hidden" type="checkbox" role="switch" aria-label="Modo oscuro" [checked]="darkMode" (change)="onThemeChange($event)">
+          <input class="visually-hidden" type="checkbox" role="switch" [attr.aria-label]="t('theme.dark')" [checked]="darkMode" (change)="onThemeChange($event)">
           <span class="theme-track" aria-hidden="true"><span class="theme-thumb"></span></span>
           <svg class="theme-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M20.2 15.4A8.5 8.5 0 0 1 8.6 3.8 8.5 8.5 0 1 0 20.2 15.4Z"/>
           </svg>
         </label>
-        <span class="connection" [class.connecting]="connectionState === 'connecting'" [class.disconnected]="connectionState === 'disconnected'" role="status">
-          <span class="connection-dot" aria-hidden="true"></span>
-          {{ connectionState === 'connected' ? 'Conectado a esta app local' : connectionState === 'disconnected' ? 'Servicio local desconectado' : 'Conectando al servicio local' }}
-        </span>
-        <button class="close-button" type="button" [disabled]="shuttingDown" (click)="closeApplication()">Cerrar aplicación</button>
+        <button class="close-button" type="button" [disabled]="shuttingDown" (click)="closeApplication()">{{ t('app.close') }}</button>
       </div>
     </header>
 
     <main id="transcribir">
       <div class="intro">
         <div>
-          <h1>Transcribe sin ceder privacidad</h1>
-          <p>Añade tus medios, define el resultado y sigue cada trabajo desde aquí.</p>
+          <h1>{{ t('intro.title') }}</h1>
+          <p>{{ t('intro.description') }}</p>
         </div>
-        <span class="engine-label">Whisper · motor local</span>
+        <span class="engine-label">{{ t('intro.engine') }}</span>
       </div>
 
     <div class="primary-column">
     <section class="card media-card" aria-labelledby="media-title">
       <div class="section-header media-header">
         <div>
-          <h2 id="media-title">Añade medios</h2>
-          <p class="muted">Puedes seleccionar varios archivos o importar una carpeta.</p>
+          <h2 id="media-title">{{ t('media.title') }}</h2>
+          <p class="muted">{{ t('media.description') }}</p>
         </div>
         <div class="media-buttons">
-          <button type="button" [disabled]="uploading || shuttingDown" (click)="filesInput.click()">Seleccionar archivos</button>
+          <button type="button" [disabled]="uploading || shuttingDown" (click)="filesInput.click()">{{ t('media.select_files') }}</button>
           <button
             *ngIf="folderSelectionSupported"
             class="secondary"
             type="button"
             [disabled]="uploading || shuttingDown"
             (click)="folderInput.click()"
-          >Añadir carpeta</button>
+          >{{ t('media.select_folder') }}</button>
         </div>
       </div>
       <div
@@ -83,8 +87,8 @@
           </svg>
         </span>
         <div class="dropzone-content">
-        <label for="files">Arrastra aquí audio o vídeo</label>
-        <p class="muted">La carga y validación se realizan archivo por archivo.</p>
+        <label for="files">{{ t('media.drop') }}</label>
+        <p class="muted">{{ t('media.validation') }}</p>
         <input
           #filesInput
           id="files"
@@ -107,57 +111,59 @@
           [disabled]="uploading || shuttingDown"
           (change)="onFolderSelection($event)"
         >
-        <p class="muted dropzone-note">Las cargas se guardan temporalmente en este equipo.</p>
+        <p class="muted dropzone-note">{{ t('media.privacy') }}</p>
         <p *ngIf="!folderSelectionSupported" class="muted">
-          Este navegador no permite seleccionar carpetas; puedes arrastrar sus archivos o seleccionarlos individualmente.
+          {{ t('media.folder_unsupported') }}
         </p>
         <p *ngIf="selectedFiles.length || skippedFileCount" class="selected" role="status">
-          {{ selectedFiles.length }} archivo(s) multimedia compatible(s) seleccionado(s)
-          <span *ngIf="skippedFileCount">; {{ skippedFileCount }} incompatible(s) omitido(s)</span>
+          {{ t('media.selected_count', { count: selectedFiles.length }) }}
+          <span *ngIf="skippedFileCount">; {{ t('media.skipped_count', { count: skippedFileCount }) }}</span>
         </p>
         <p *ngIf="skippedFileExamples.length" class="muted">
-          Ejemplos omitidos: {{ skippedFileExamples.join(', ') }}
+          {{ t('media.skipped_examples') }} {{ skippedFileExamples.join(', ') }}
         </p>
         </div>
       </div>
       <div class="actions">
-        <button type="button" [disabled]="uploading || shuttingDown" (click)="addFiles()">Añadir a la cola</button>
-        <button type="button" [disabled]="!hasQueuedJobs || shuttingDown" (click)="startQueue()">Iniciar cola</button>
+        <button type="button" [disabled]="uploading || shuttingDown" (click)="addFiles()">{{ t('queue.add') }}</button>
+        <button type="button" [disabled]="!hasQueuedJobs || shuttingDown" (click)="startQueue()">{{ t('queue.start') }}</button>
         <button
           type="button"
           class="secondary"
           [disabled]="!activeJob || !['running', 'paused'].includes(activeJob.status) || shuttingDown"
           (click)="activeJob && jobAction(activeJob, activeJob.status === 'paused' ? 'resume' : 'pause')"
-        >{{ activeJob?.status === 'paused' ? 'Reanudar' : 'Pausar' }}</button>
+        >{{ t(activeJob?.status === 'paused' ? 'action.resume' : 'action.pause') }}</button>
         <button
           type="button"
           class="danger"
           [disabled]="!activeJob || !['running', 'paused', 'cancelling'].includes(activeJob.status) || shuttingDown"
           (click)="activeJob && jobAction(activeJob, 'cancel')"
-        >Cancelar</button>
-        <span class="muted">{{ queuedCount }} archivo(s) pendientes o activos</span>
+        >{{ t('action.cancel') }}</button>
+        <span class="muted">{{ t('queue.active_count', { count: queuedCount }) }}</span>
       </div>
-      <p *ngIf="uploadProgress" class="muted" role="status">{{ uploadProgress }}</p>
-      <p *ngIf="notice" class="notice" [class.error]="noticeIsError" role="status">{{ notice }}</p>
+      <p *ngIf="uploadProgress" class="muted" role="status">{{ render(uploadProgress) }}</p>
+      <p *ngIf="notice.length" class="notice" [class.error]="noticeIsError" role="status"><span *ngFor="let message of notice">{{ render(message) }} </span></p>
       <p *ngFor="let warning of state.warnings" class="notice" role="status">{{ warning }}</p>
-      <p class="muted">Pausa y cancelación se aplican en puntos de control; no interrumpen una inferencia en curso.</p>
+      <p class="muted">{{ t('queue.checkpoints') }}</p>
     </section>
 
     <section id="cola" class="card queue-card" aria-labelledby="queue-title">
       <div class="section-header queue-header">
         <div>
-          <h2 id="queue-title">Cola de transcripción</h2>
-          <p class="muted">{{ state.jobs.length }} trabajo(s) · uno a la vez</p>
+          <h2 id="queue-title">{{ t('queue.title') }}</h2>
+          <p class="muted">{{ t('queue.count', { count: state.jobs.length }) }}</p>
         </div>
-        <span class="queue-label">Procesamiento secuencial</span>
+        <span class="queue-label">{{ t('queue.sequential') }}</span>
       </div>
-      <p *ngIf="!state.jobs.length" class="empty-queue">Aún no hay archivos en la cola.</p>
+      <p *ngIf="!state.jobs.length" class="empty-queue">{{ t('queue.empty') }}</p>
       <article *ngFor="let job of state.jobs; trackBy: trackJob" class="job">
         <div class="job-heading">
           <span class="job-identity"><span class="job-icon" aria-hidden="true">♫</span><span class="job-name">{{ job.name }}</span></span>
-          <span class="badge" [ngClass]="job.status">{{ job.message || job.status }}</span>
+          <span class="badge" [ngClass]="job.status">{{ jobStatusLabel(job.status) }}</span>
         </div>
-        <progress [value]="job.progress" max="1" [attr.aria-label]="'Progreso de ' + job.name"></progress>
+        <p *ngIf="job.message && job.message_is_detail !== false" class="feedback-meta" role="status">{{ job.message }}</p>
+        <details *ngIf="job.message && job.message_is_detail === false" class="activity-log"><summary>{{ t('job.raw_status') }}</summary>{{ job.message }}</details>
+        <progress [value]="job.progress" max="1" [attr.aria-label]="t('job.progress', { name: job.name })"></progress>
         <div class="job-meta">
           <span>{{ job.progress * 100 | number:'1.0-0' }}%</span>
           <span *ngIf="job.error" class="error">{{ job.error }}</span>
@@ -166,45 +172,46 @@
           [class.success]="job.correction_status === 'done' && !job.correction_has_rejected_changes"
           [class.warning]="job.correction_has_rejected_changes || job.correction_status === 'cancelled'"
           [class.failure]="job.correction_status === 'error'">
-          <strong>{{ correctionStatusLabel(job) }}</strong>
-          <p class="feedback-meta">Modelo: {{ correctionModelLabel(job.correction_model) }} · {{ formatDuration(job.correction_elapsed_seconds) }} transcurridos</p>
-          <p role="status" aria-live="polite">{{ job.correction_message || job.correction_status }}</p>
+          <strong role="status" aria-live="polite">{{ correctionStatusLabel(job) }}</strong>
+          <p class="feedback-meta">{{ t('job.model') }} {{ correctionModelLabel(job.correction_model) }} · {{ formatDuration(job.correction_elapsed_seconds) }} {{ t('job.elapsed') }}</p>
+          <p *ngIf="job.correction_message && job.correction_message_is_detail !== false" role="status" aria-live="polite">{{ job.correction_message }}</p>
+          <details *ngIf="job.correction_message && job.correction_message_is_detail === false" class="activity-log"><summary>{{ t('job.raw_status') }}</summary>{{ job.correction_message }}</details>
           <ng-container *ngIf="['running', 'cancelling', 'done'].includes(job.correction_status)">
             <progress [attr.value]="job.correction_progress > 0 || job.correction_status === 'done' ? job.correction_progress : null"
-              max="1" [attr.aria-label]="'Progreso de corrección de ' + job.name"></progress>
-            <span *ngIf="job.correction_progress > 0">{{ job.correction_progress * 100 | number:'1.0-0' }}% de los fragmentos validados</span>
+              max="1" [attr.aria-label]="t('correction.progress', { name: job.name })"></progress>
+            <span *ngIf="job.correction_progress > 0">{{ t('correction.validated', { percent: (job.correction_progress * 100 | number:'1.0-0') || '0' }) }}</span>
           </ng-container>
           <p *ngIf="job.correction_eta !== null && job.correction_status === 'running'" class="feedback-meta">
-            Tiempo restante estimado: {{ formatDuration(job.correction_eta) }}
+            {{ t('correction.eta') }} {{ formatDuration(job.correction_eta) }}
           </p>
           <p *ngIf="job.correction_status === 'running' && job.correction_eta === null" class="feedback-meta">
-            Aún no hay una estimación fiable. La carga del modelo y cada fragmento pueden tardar varios minutos en CPU.
+            {{ t('correction.eta_unknown') }}
           </p>
-          <p *ngIf="job.correction_error" role="alert">{{ job.correction_error }} La transcripción original sigue disponible.</p>
+          <p *ngIf="job.correction_error" role="alert">{{ job.correction_error }} {{ t('correction.original_available') }}</p>
           <details *ngIf="job.correction_logs.length" class="activity-log">
-            <summary>Ver registro de corrección ({{ job.correction_logs.length }})</summary>
+            <summary>{{ t('correction.view_log') }} ({{ job.correction_logs.length }})</summary>
             <pre class="logs">{{ job.correction_logs.join('\n') }}</pre>
           </details>
         </div>
         <div class="actions job-actions">
-          <button *ngIf="job.status === 'running'" type="button" class="secondary" (click)="jobAction(job, 'pause')">Pausar</button>
-          <button *ngIf="job.status === 'paused'" type="button" class="secondary" (click)="jobAction(job, 'resume')">Reanudar</button>
+          <button *ngIf="job.status === 'running'" type="button" class="secondary" (click)="jobAction(job, 'pause')">{{ t('action.pause') }}</button>
+          <button *ngIf="job.status === 'paused'" type="button" class="secondary" (click)="jobAction(job, 'resume')">{{ t('action.resume') }}</button>
           <button *ngIf="isActive(job)" type="button" class="danger" (click)="jobAction(job, 'cancel')">
-            {{ job.status === 'queued' ? 'Quitar' : 'Cancelar' }}
+            {{ t(job.status === 'queued' ? 'action.remove' : 'action.cancel') }}
           </button>
           <a *ngIf="job.output_name" class="button" [href]="'/api/jobs/' + job.id + '/output'" [download]="job.output_name">
-            Descargar {{ job.output_name }}
+            {{ t('action.download') }} {{ job.output_name }}
           </a>
           <button *ngIf="canCorrect(job)" type="button" class="secondary"
             [disabled]="!state.correction_models[settings.correction_model]?.installed || shuttingDown"
-            (click)="jobAction(job, 'correct')">Dar forma al texto</button>
-          <button *ngIf="['queued', 'running'].includes(job.correction_status)" type="button" class="danger" (click)="jobAction(job, 'cancel_correction')">Cancelar corrección</button>
+            (click)="jobAction(job, 'correct')">{{ t('correction.format') }}</button>
+          <button *ngIf="['queued', 'running'].includes(job.correction_status)" type="button" class="danger" (click)="jobAction(job, 'cancel_correction')">{{ t('correction.cancel') }}</button>
           <a *ngIf="job.corrected_output_name" class="button" [href]="'/api/jobs/' + job.id + '/corrected-output'" [download]="job.corrected_output_name">
-            Descargar {{ job.corrected_output_name }}
+            {{ t('action.download') }} {{ job.corrected_output_name }}
           </a>
         </div>
         <p *ngIf="canCorrect(job) && !state.correction_models[settings.correction_model]?.installed" class="muted">
-          Para corregir este texto, descarga el modelo seleccionado en <a href="#correction-model">Configuración</a>.
+          {{ t('correction.download_hint') }} <a href="#correction-model">{{ t('settings.title') }}</a>.
         </p>
         <pre *ngIf="job.logs.length" class="logs">{{ job.logs.slice(-4).join('\n') }}</pre>
       </article>
@@ -212,49 +219,49 @@
     </div>
 
     <section id="configuracion" class="card configuration-card" aria-labelledby="settings-title">
-      <h2 id="settings-title">Configuración</h2>
-      <p class="muted">Perfiles provisionales pendientes de medir con voz natural. Calidad no garantiza mayor precisión ni memoria suficiente en todos los equipos. Temperatura de los perfiles: 0.</p>
+      <h2 id="settings-title">{{ t('settings.title') }}</h2>
+      <p class="muted">{{ t('settings.profile_disclaimer') }}</p>
       <div class="settings">
         <div class="setting">
-          <label for="preset">Perfil de transcripción</label>
+          <label for="preset">{{ t('settings.profile') }}</label>
           <select id="preset" [(ngModel)]="settings.preset" (ngModelChange)="applyPreset()">
-            <option value="fast">Rápido · tiny · beam 1</option>
-            <option value="balanced">Equilibrado · small · beam 5</option>
-            <option value="quality">Calidad · medium · beam 5</option>
-            <option value="custom">Personalizado</option>
+            <option value="fast">{{ t('profile.fast') }}</option>
+            <option value="balanced">{{ t('profile.balanced') }}</option>
+            <option value="quality">{{ t('profile.quality') }}</option>
+            <option value="custom">{{ t('profile.custom') }}</option>
           </select>
-          <p class="muted">Rápido: menor espera, posible pérdida de precisión. Calidad: más recursos y espera.</p>
+          <p class="muted">{{ t('profile.help') }}</p>
         </div>
         <div class="setting">
           <div class="setting-heading">
             <app-info-tip
-              topic="el modelo Whisper"
-              explanation="Whisper es el sistema que reconoce la voz y la convierte en texto. Los modelos pequeños suelen tardar menos y usar menos memoria; los grandes pueden captar más detalles y necesitan más recursos."
-            ><label infoTrigger for="model">Modelo Whisper</label></app-info-tip>
+              [topic]="t('tooltip.model_topic')"
+              [explanation]="t('tooltip.model_help')"
+            ><label infoTrigger for="model">{{ t('settings.model') }}</label></app-info-tip>
           </div>
           <select id="model" [(ngModel)]="settings.model" [disabled]="settings.preset !== 'custom'">
             <option value="tiny">tiny</option><option value="base">base</option><option value="small">small</option>
             <option value="medium">medium</option><option value="large">large</option>
           </select>
           <p class="model-availability" [class.available]="state.whisper_models[settings.model]?.installed" role="status">
-            {{ !state.whisper_models[settings.model] ? 'Consultando disponibilidad…' :
-              state.whisper_models[settings.model].installed ? '✓ Descargado en la caché local' :
-              'No descargado; se descargará al transcribir (requiere Internet)' }}
+            {{ t(!state.whisper_models[settings.model] ? 'model.checking' :
+              state.whisper_models[settings.model].installed ? 'model.cached' :
+              'model.missing') }}
           </p>
           <button *ngIf="state.whisper_models[settings.model]?.installed" type="button" class="secondary"
             [disabled]="modelRemovalBlocked" (click)="uninstallModel('whisper')">
-            {{ removingModel === 'whisper' ? 'Desinstalando…' : 'Desinstalar modelo de transcripción' }}
+            {{ t(removingModel === 'whisper' ? 'model.uninstalling' : 'model.uninstall_whisper') }}
           </button>
-          <p *ngIf="modelRemovalStatus.whisper" [class.error]="modelRemovalError.whisper" role="status">{{ modelRemovalStatus.whisper }}</p>
+          <p *ngIf="modelRemovalStatus.whisper as status" [class.error]="modelRemovalError.whisper" role="status">{{ render(status) }}</p>
         </div>
         <div class="setting">
           <div class="setting-heading">
             <app-info-tip
-              topic="el formato de salida"
-              explanation="TXT es texto simple; SRT y VTT son subtítulos con marcas de tiempo; DOCX y ODT son documentos que puedes editar."
-            ><span infoTrigger>Formato de salida</span></app-info-tip>
+              [topic]="t('tooltip.format_topic')"
+              [explanation]="t('tooltip.format_help')"
+            ><span infoTrigger>{{ t('settings.format') }}</span></app-info-tip>
           </div>
-          <div class="option-group format-options" role="radiogroup" aria-label="Formato de salida">
+          <div class="option-group format-options" role="radiogroup" [attr.aria-label]="t('settings.format')">
             <label *ngFor="let format of ['TXT', 'SRT', 'VTT', 'DOCX', 'ODT']" class="option-button">
               <input type="radio" name="format" [value]="format" [(ngModel)]="settings.format">
               <span>{{ format }}</span>
@@ -264,25 +271,25 @@
         <div class="setting">
           <div class="setting-heading">
             <app-info-tip
-              topic="el estilo del texto"
-              explanation="Elige entre recibir solo el texto o incluir marcas de tiempo para saber en qué momento se dijo cada frase."
-            ><span infoTrigger>Estilo del texto</span></app-info-tip>
+              [topic]="t('tooltip.style_topic')"
+              [explanation]="t('tooltip.style_help')"
+            ><span infoTrigger>{{ t('settings.style') }}</span></app-info-tip>
           </div>
-          <div class="option-group style-options" role="radiogroup" aria-label="Estilo del texto">
+          <div class="option-group style-options" role="radiogroup" [attr.aria-label]="t('settings.style')">
             <label class="option-button">
               <input type="radio" name="style" value="PLAIN" [(ngModel)]="settings.style">
-              <span>Texto corrido</span>
+              <span>{{ t('style.plain') }}</span>
             </label>
             <label class="option-button">
               <input type="radio" name="style" value="TIMESTAMPED" [(ngModel)]="settings.style">
-              <span>Con marcas de tiempo</span>
+              <span>{{ t('style.timestamped') }}</span>
             </label>
           </div>
         </div>
         <div class="setting">
-          <div class="setting-heading"><label for="language">Idioma</label></div>
+          <div class="setting-heading"><label for="language">{{ t('settings.language') }}</label></div>
           <select id="language" [(ngModel)]="settings.language">
-            <option value="auto">Auto detectar</option><option value="es">Español</option><option value="en">English</option>
+            <option value="auto">{{ t('language.auto') }}</option><option value="es">Español</option><option value="en">English</option>
             <option value="fr">Français</option><option value="de">Deutsch</option><option value="it">Italiano</option>
             <option value="pt">Português</option><option value="ru">Русский</option><option value="zh">中文</option>
             <option value="ja">日本語</option><option value="ko">한국어</option>
@@ -291,109 +298,105 @@
         <div class="setting">
           <div class="setting-heading">
             <app-info-tip
-              topic="la temperatura"
-              explanation="Controla cuánto puede variar la elección de palabras. Un valor bajo suele dar resultados más consistentes; no se refiere a la temperatura del equipo."
-            ><label infoTrigger for="temperature">Temperatura: {{ settings.temperature | number:'1.1-1' }}</label></app-info-tip>
+              [topic]="t('tooltip.temperature_topic')"
+              [explanation]="t('tooltip.temperature_help')"
+            ><label infoTrigger for="temperature">{{ t('settings.temperature') }} {{ settings.temperature | number:'1.1-1' }}</label></app-info-tip>
           </div>
           <input id="temperature" type="range" min="0" max="1" step="0.1" [(ngModel)]="settings.temperature" [disabled]="settings.preset !== 'custom'">
         </div>
         <div class="setting">
           <div class="setting-heading">
             <app-info-tip
-              topic="la anchura de búsqueda"
-              explanation="Indica cuántas alternativas de palabras compara el modelo al transcribir. Un valor mayor puede tardar más y usar más recursos."
-            ><label infoTrigger for="beam">Anchura de búsqueda (1–10)</label></app-info-tip>
+              [topic]="t('tooltip.beam_topic')"
+              [explanation]="t('tooltip.beam_help')"
+            ><label infoTrigger for="beam">{{ t('settings.beam') }}</label></app-info-tip>
           </div>
           <input id="beam" type="number" min="1" max="10" [(ngModel)]="settings.beam_size" [disabled]="settings.preset !== 'custom'">
         </div>
         <div class="checkbox-setting">
           <app-info-tip
-            topic="la segmentación de archivos largos"
-            explanation="Divide el audio en fragmentos de hasta 60 segundos. No garantiza mayor velocidad y puede perder contexto entre fragmentos. El archivo original no se modifica."
+            [topic]="t('tooltip.segment_topic')"
+            [explanation]="t('tooltip.segment_help')"
             ><label infoTrigger class="checkbox" for="segments">
             <input id="segments" type="checkbox" [(ngModel)]="settings.segment_videos">
-            Segmentar archivos largos
+            {{ t('settings.segment') }}
             </label></app-info-tip>
         </div>
         <div class="setting">
-          <label for="correction-model">Modelo local de corrección</label>
+          <label for="correction-model">{{ t('correction.model') }}</label>
           <select id="correction-model" [(ngModel)]="settings.correction_model"
-            [disabled]="correctionDownloadBusy || shuttingDown" (ngModelChange)="correctionModelRequestError = ''">
-            <option value="small">Pequeño · 0,5B · ~1 GB</option>
-            <option value="medium">Mediano · 1,5B · ~3,1 GB</option>
-            <option value="large">Grande · 7B · ~15 GB</option>
+            [disabled]="correctionDownloadBusy || shuttingDown" (ngModelChange)="correctionModelRequestError = null">
+            <option value="small">{{ t('model.small_size') }}</option>
+            <option value="medium">{{ t('model.medium_size') }}</option>
+            <option value="large">{{ t('model.large_size') }}</option>
           </select>
           <div class="checkbox-setting">
             <label class="checkbox" for="auto-correct">
               <input id="auto-correct" type="checkbox" [(ngModel)]="settings.auto_correct">
-              Dar forma y corregir automáticamente
+              {{ t('correction.auto') }}
             </label>
           </div>
           <p class="model-availability" [class.available]="state.correction_models[settings.correction_model]?.installed" role="status">
-            {{ !state.correction_models[settings.correction_model] ? 'Consultando disponibilidad…' :
-              state.correction_models[settings.correction_model].installed ? '✓ Instalado y listo para usar sin conexión' :
-              correctionDownloadBusy ? 'Instalación en curso; espera a que se verifiquen los archivos' : 'Pendiente de descargar' }}
+            {{ t(!state.correction_models[settings.correction_model] ? 'model.checking' :
+              state.correction_models[settings.correction_model].installed ? 'model.installed' :
+              correctionDownloadBusy ? 'model.installing' : 'model.pending') }}
           </p>
           <button *ngIf="state.correction_models[settings.correction_model]?.removable" type="button" class="secondary"
             [disabled]="modelRemovalBlocked" (click)="uninstallModel('correction')">
-            {{ removingModel === 'correction' ? 'Desinstalando…' : 'Desinstalar modelo de corrección' }}
+            {{ t(removingModel === 'correction' ? 'model.uninstalling' : 'model.uninstall_correction') }}
           </button>
-          <p *ngIf="modelRemovalStatus.correction" [class.error]="modelRemovalError.correction" role="status">{{ modelRemovalStatus.correction }}</p>
-          <p class="muted">Para desinstalar modelos, termina o cancela los trabajos pendientes y espera a que finalicen las descargas.</p>
-          <p class="muted">La corrección usa CPU. El modelo grande puede requerir más de 30 GB de RAM.
-            Puede equivocarse; revisa el resultado original.
-          </p>
-          <p *ngIf="state.settings.correction_model !== settings.correction_model" class="muted">Selección pendiente de guardar. Pulsa «Guardar configuración» para usar este modelo en los próximos trabajos.</p>
+          <p *ngIf="modelRemovalStatus.correction as status" [class.error]="modelRemovalError.correction" role="status">{{ render(status) }}</p>
+          <p class="muted">{{ t('model.removal_blocked') }}</p>
+          <p class="muted">{{ t('correction.disclaimer') }}</p>
+          <p *ngIf="state.settings.correction_model !== settings.correction_model" class="muted">{{ t('correction.unsaved') }}</p>
           <p *ngIf="state.correction_models[settings.correction_model] && !state.correction_models[settings.correction_model].installed" class="muted">
-            Descargar requiere Internet y aproximadamente {{ state.correction_models[settings.correction_model]?.size_gb }} GB de disco.
-            Seleccionar un modelo no inicia su descarga.
+            {{ t('model.download_size', { size: state.correction_models[settings.correction_model]?.size_gb || 0 }) }}
           </p>
           <button *ngIf="!state.correction_models[settings.correction_model]?.installed" type="button" class="secondary"
             [disabled]="correctionDownloadBusy || removingModel !== null || shuttingDown || connectionState !== 'connected' || !state.correction_models[settings.correction_model]"
             (click)="downloadCorrectionModel()">
-            {{ requestingCorrectionDownload ? 'Solicitando descarga…' : state.model_download.status === 'running' ? 'Descarga en curso…' :
-              correctionModelRequestError || (state.model_download.status === 'error' && showModelDownload) ? 'Reintentar descarga' : 'Descargar modelo' }}
+            {{ t(requestingCorrectionDownload ? 'model.requesting' : state.model_download.status === 'running' ? 'model.downloading' :
+              correctionModelRequestError || (state.model_download.status === 'error' && showModelDownload) ? 'model.retry' : 'model.download') }}
           </button>
-          <p *ngIf="requestingCorrectionDownload" role="status">Solicitando la descarga al servicio local…</p>
-          <p *ngIf="correctionModelRequestError" class="error" role="alert">{{ correctionModelRequestError }}</p>
+          <p *ngIf="requestingCorrectionDownload" role="status">{{ t('model.requesting_service') }}</p>
+          <p *ngIf="correctionModelRequestError" class="error" role="alert">{{ render(correctionModelRequestError) }}</p>
           <div *ngIf="showModelDownload" class="feedback-panel" [class.success]="state.model_download.status === 'done'" [class.failure]="state.model_download.status === 'error'">
             <strong>{{ correctionModelLabel(state.model_download.model) }}:
-              {{ state.model_download.status === 'done' ? 'Instalación completada' : state.model_download.status === 'error' ? 'Descarga interrumpida' :
-                state.model_download.phase === 'verifying' ? 'Verificando archivos' : state.model_download.phase === 'preparing' ? 'Preparando descarga' : 'Descargando' }}
+              {{ downloadPhaseLabel(state.model_download.status === 'done' || state.model_download.status === 'error' ? state.model_download.status : state.model_download.phase) }}
             </strong>
             <p role="status" aria-live="polite">{{ state.model_download.message }}</p>
-            <p class="feedback-meta">Tiempo transcurrido: {{ formatDuration(state.model_download.elapsed_seconds) }}</p>
+            <p class="feedback-meta">{{ t('download.elapsed') }} {{ formatDuration(state.model_download.elapsed_seconds) }}</p>
             <ng-container *ngIf="state.model_download.status === 'running'">
               <progress [attr.value]="state.model_download.phase === 'downloading' && state.model_download.total_files ? state.model_download.completed_files : null"
-                [max]="state.model_download.total_files || 1" aria-label="Archivos del modelo completados"></progress>
-              <p class="feedback-meta">El progreso cuenta archivos completos, no bytes. Los pesos pueden tardar varios minutos sin que avance el contador; aún no hay una ETA fiable.</p>
+                [max]="state.model_download.total_files || 1" [attr.aria-label]="t('download.files')"></progress>
+              <p class="feedback-meta">{{ t('download.progress_help') }}</p>
               <p *ngIf="state.model_download.inactive_seconds >= 60" class="feedback-meta">
-                Sin nuevos archivos completados durante {{ formatDuration(state.model_download.inactive_seconds) }}.
-                Puede estar transfiriendo un archivo grande o esperando a la red. Si aparece un fallo, podrás reintentar.
+                {{ t('download.inactive', { duration: formatDuration(state.model_download.inactive_seconds) }) }}
+                {{ t('download.inactive_help') }}
               </p>
-              <p *ngIf="connectionState !== 'connected'" class="error" role="alert">Sin conexión con el servicio local. No se puede confirmar el estado actual de la descarga.</p>
+              <p *ngIf="connectionState !== 'connected'" class="error" role="alert">{{ t('download.disconnected') }}</p>
             </ng-container>
-            <p *ngIf="state.model_download.status === 'done'" class="feedback-meta">Ya puedes usar este modelo. No hace falta volver a descargarlo.</p>
-            <p *ngIf="state.model_download.error" role="alert">Detalle: {{ state.model_download.error }}. Revisa la conexión y el espacio en disco antes de reintentar.</p>
+            <p *ngIf="state.model_download.status === 'done'" class="feedback-meta">{{ t('download.ready') }}</p>
+            <p *ngIf="state.model_download.error" role="alert">{{ t('download.details') }} {{ state.model_download.error }}. {{ t('download.retry_help') }}</p>
             <details *ngIf="state.model_download.logs.length" class="activity-log">
-              <summary>Ver registro de instalación ({{ state.model_download.logs.length }})</summary>
+              <summary>{{ t('download.view_log') }} ({{ state.model_download.logs.length }})</summary>
               <pre class="logs">{{ state.model_download.logs.join('\n') }}</pre>
             </details>
           </div>
         </div>
       </div>
       <div class="actions">
-        <button class="secondary" type="button" [disabled]="savingSettings" (click)="saveSettings()">Guardar configuración</button>
-        <span class="muted" role="status">{{ settingsStatus }}</span>
+        <button class="secondary" type="button" [disabled]="savingSettings" (click)="saveSettings()">{{ t('settings.save') }}</button>
+        <span class="muted" role="status">{{ t(settingsStatus) }}</span>
       </div>
     </section>
 
     </main>
     <footer>
-    Servicio accesible únicamente desde este equipo
+    {{ t('footer.local_service') }}
     <app-info-tip
-      topic="127.0.0.1"
-      explanation="Es la dirección de bucle local: significa que el servicio solo acepta conexiones desde este equipo, no desde otros equipos de la red."
+      [topic]="'127.0.0.1'"
+      [explanation]="t('tooltip.loopback_help')"
     ><span infoTrigger>(127.0.0.1).</span></app-info-tip>
     </footer>
   </div>

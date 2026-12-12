@@ -15,8 +15,8 @@ class FrontendInfoHelpTests(unittest.TestCase):
 
         self.assertGreaterEqual(len(help_items), 7)
         for item in help_items:
-            self.assertRegex(item, r'\btopic="[^"]+"')
-            self.assertRegex(item, r'\bexplanation="[^"]+"')
+            self.assertRegex(item, r'\[topic\]="[^"]+"')
+            self.assertRegex(item, r'\[explanation\]="[^"]+"')
 
     def test_help_triggers_include_the_technical_text_and_icon(self):
         template = (ROOT / "frontend/src/app/app.component.html").read_text(encoding="utf-8")
@@ -55,14 +55,14 @@ class FrontendInfoHelpTests(unittest.TestCase):
         component = (ROOT / "frontend/src/app/app.component.ts").read_text(encoding="utf-8")
         api = (ROOT / "frontend/src/app/transcription-api.service.ts").read_text(encoding="utf-8")
 
-        self.assertIn("Añadir carpeta", template)
+        self.assertIn("media.select_folder", template)
         self.assertIn("webkitdirectory", template)
         self.assertIn("(change)=\"onFolderSelection($event)\"", template)
         self.assertIn("skippedFileCount", template)
         self.assertIn("MEDIA_EXTENSIONS", component)
         self.assertIn("onFolderSelection", component)
         self.assertIn("folderSelectionEmpty", component)
-        self.assertIn("No se encontraron archivos en la carpeta seleccionada", component)
+        self.assertIn("notice.empty_folder", component)
         self.assertIn("file.webkitRelativePath", api)
         self.assertIn("X-Relative-Path", api)
         extension_block = re.search(

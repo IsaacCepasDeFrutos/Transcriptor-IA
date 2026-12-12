@@ -21,6 +21,7 @@ export interface TranscriptionJob {
   status: string;
   progress: number;
   message: string;
+  message_is_detail?: boolean;
   eta: number | null;
   output_name: string | null;
   error: string | null;
@@ -30,6 +31,7 @@ export interface TranscriptionJob {
   correction_eta: number | null;
   correction_error: string | null;
   correction_message: string;
+  correction_message_is_detail?: boolean;
   correction_model: string | null;
   correction_logs: string[];
   correction_elapsed_seconds: number;

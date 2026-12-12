@@ -69,6 +69,7 @@ button.danger { border-color: #e6d3d2; background: white; color: #b42318; }
   color: #74757c;
 }
 .topbar-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; }
+.language-select { max-width: 100%; padding: 6px 8px; border: 1px solid #dedfe4; border-radius: 8px; background: white; color: #202126; }
 .theme-toggle { display: inline-flex; align-items: center; gap: 6px; color: #777980; cursor: pointer; }
 .theme-icon { width: 17px; height: 17px; flex: 0 0 auto; }
 .theme-track { display: block; width: 38px; height: 22px; padding: 3px; border-radius: 20px; background: #d3d5db; transition: background .2s; }
@@ -77,6 +78,8 @@ button.danger { border-color: #e6d3d2; background: white; color: #b42318; }
 .theme-toggle input:checked + .theme-track .theme-thumb { transform: translateX(16px); }
 .theme-toggle input:focus-visible + .theme-track { outline: 3px solid #8fc2ff; outline-offset: 3px; }
 .connection { display: inline-flex; align-items: center; gap: 7px; padding: 7px 12px; border-radius: 20px; background: #e5f7ea; color: #36734b; font-size: .8rem; }
+.sidebar > .connection { align-self: flex-start; margin: 12px 7px 0; }
+.connection-dot { flex: 0 0 7px; }
 .connection-dot { width: 7px; height: 7px; border-radius: 50%; background: #37c86b; }
 .connection.connecting { background: #f0f0f3; color: #606168; }
 .connection.connecting .connection-dot { background: #85858b; }
@@ -238,6 +241,7 @@ footer { max-width: 1550px; margin: 0 auto; padding: 18px 30px 28px; color: #777
 [data-theme="dark"] .job-icon { background: #253e5d; color: #8cc4ff; }
 [data-theme="dark"] .setting-heading label { color: #c3cedc; }
 [data-theme="dark"] .settings select,
+[data-theme="dark"] .language-select,
 [data-theme="dark"] .settings input[type="number"],
 [data-theme="dark"] .option-button span { border-color: #48566a; background: #253041; color: #edf1f8; }
 [data-theme="dark"] .option-button input:checked + span { border-color: #398cf5; background: #176fd4; color: white; }
@@ -268,7 +272,8 @@ footer { max-width: 1550px; margin: 0 auto; padding: 18px 30px 28px; color: #777
 @media (max-width: 680px) {
   .page { display: block; padding-bottom: 70px; }
   .sidebar { position: static; height: auto; padding: 14px 16px; border-right: 0; border-bottom: 1px solid #e6e6eb; }
-  .sidebar-caption, .sidebar-help { display: none; }
+  .sidebar-caption { display: none; }
+  .sidebar-help { margin: 12px 7px 0; padding-top: 12px; }
   .navigation { position: fixed; z-index: 20; right: 0; bottom: 0; left: 0; display: flex; justify-content: space-around; padding: 7px 8px max(7px, env(safe-area-inset-bottom)); border-top: 1px solid #e6e6eb; background: white; }
   .navigation a, .navigation a.nav-primary { min-height: 42px; justify-content: center; padding: 7px 9px; background: transparent; font-size: .82rem; }
   .navigation a > span:first-child { display: none; }
