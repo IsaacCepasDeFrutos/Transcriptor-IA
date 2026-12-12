@@ -12,9 +12,12 @@ export class Translations {
 
   constructor() {
     try {
-      if (localStorage.getItem(LANGUAGE_KEY) === 'en') this.language = 'en';
+      const language = document.cookie.split(/;\s*/)
+        .find(cookie => cookie.startsWith(`${LANGUAGE_KEY}=`))
+        ?.slice(LANGUAGE_KEY.length + 1);
+      if (language === 'en') this.language = 'en';
     } catch {
-      // The interface remains usable when browser storage is unavailable.
+      // The interface remains usable when cookies are unavailable.
     }
     this.updateDocumentLanguage();
   }
@@ -24,7 +27,7 @@ export class Translations {
     this.language = language;
     this.updateDocumentLanguage();
     try {
-      localStorage.setItem(LANGUAGE_KEY, language);
+      document.cookie = `${LANGUAGE_KEY}=${language}; Max-Age=31536000; Path=/; SameSite=Strict`;
     } catch {
       // The selection still applies for this session.
     }

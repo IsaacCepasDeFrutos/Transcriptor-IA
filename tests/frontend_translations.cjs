@@ -7,6 +7,21 @@ const ts = require('../frontend/node_modules/typescript');
 const app = path.join(__dirname, '../frontend/src/app');
 const storage = new Map();
 const document = { documentElement: { lang: '', dataset: {} }, createElement: () => ({}) };
+const cookies = new Map();
+let cookiesBlocked = false;
+let lastCookie = '';
+Object.defineProperty(document, 'cookie', {
+  get() {
+    if (cookiesBlocked) throw new Error('cookies blocked');
+    return [...cookies].map(([key, value]) => `${key}=${value}`).join('; ');
+  },
+  set(value) {
+    if (cookiesBlocked) throw new Error('cookies blocked');
+    lastCookie = value;
+    const [key, cookieValue] = value.split(';', 1)[0].split('=');
+    cookies.set(key, cookieValue);
+  },
+});
 const localStorage = {
   getItem: key => storage.get(key) ?? null,
   setItem: (key, value) => storage.set(key, value),
@@ -51,9 +66,20 @@ assert.equal(translations.t('constructor'), 'constructor');
 translations.setLanguage('en');
 assert.equal(translations.t('settings.saved'), ES['settings.saved']);
 assert.equal(document.documentElement.lang, 'en');
+assert.equal(lastCookie, 'transcriptor-ui-language=en; Max-Age=31536000; Path=/; SameSite=Strict');
+storage.clear();
 assert.equal(new Translations().language, 'en');
 translations.setLanguage('invalid');
 assert.equal(translations.language, 'en');
+translations.setLanguage('es');
+assert.equal(new Translations().language, 'es');
+cookies.set('transcriptor-ui-language', 'invalid');
+assert.equal(new Translations().language, 'es');
+cookiesBlocked = true;
+assert.equal(new Translations().language, 'es');
+translations.setLanguage('en');
+assert.equal(translations.language, 'en');
+cookiesBlocked = false;
 
 class HttpErrorResponse {}
 core.inject = token => token === Translations ? translations : {};
