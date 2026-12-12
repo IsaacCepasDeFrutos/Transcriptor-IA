@@ -172,7 +172,7 @@
           [class.success]="job.correction_status === 'done' && !job.correction_has_rejected_changes"
           [class.warning]="job.correction_has_rejected_changes || job.correction_status === 'cancelled'"
           [class.failure]="job.correction_status === 'error'">
-          <strong>{{ correctionStatusLabel(job) }}</strong>
+          <strong role="status" aria-live="polite">{{ correctionStatusLabel(job) }}</strong>
           <p class="feedback-meta">{{ t('job.model') }} {{ correctionModelLabel(job.correction_model) }} · {{ formatDuration(job.correction_elapsed_seconds) }} {{ t('job.elapsed') }}</p>
           <p *ngIf="job.correction_message && job.correction_message_is_detail !== false" role="status" aria-live="polite">{{ job.correction_message }}</p>
           <details *ngIf="job.correction_message && job.correction_message_is_detail === false" class="activity-log"><summary>{{ t('job.raw_status') }}</summary>{{ job.correction_message }}</details>

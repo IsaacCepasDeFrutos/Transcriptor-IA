@@ -56,6 +56,13 @@ class FrontendTranslationTests(unittest.TestCase):
         self.assertIn("https://github.com/IsaacCepasDeFrutos/Transcriptor-IA/issues", sidebar)
         self.assertIn('rel="noopener noreferrer"', sidebar)
 
+    def test_correction_status_has_stable_live_region(self):
+        template = (APP / "app.component.html").read_text(encoding="utf-8")
+        self.assertIn(
+            '<strong role="status" aria-live="polite">{{ correctionStatusLabel(job) }}</strong>',
+            template,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
