@@ -156,7 +156,7 @@ Arch para Linux. El paquete Linux se construye en Ubuntu 22.04 y requiere una
 distribución x86_64 con glibc 2.35 o posterior. Estos resultados no incluyen
 certificados de firma ni notarización.
 
-La aplicación inicia el backend local y abre Angular en el navegador predeterminado. El selector de sol y luna cambia entre modo claro y oscuro; la preferencia se guarda en el navegador. **Cerrar aplicación** detiene el servicio y cancela el trabajo activo de forma segura. Al cerrar la última pestaña con la X, el backend se detiene cuando expira el heartbeat, normalmente en unos 6 minutos. Una suspensión excepcionalmente larga del navegador puede retrasar o provocar esa detección.
+La aplicación inicia el backend local y abre Angular en el navegador predeterminado. El selector junto al modo claro/oscuro permite elegir español o inglés para la interfaz y guarda la preferencia en el navegador, independientemente del idioma de transcripción. Los detalles técnicos generados por el servicio pueden aparecer en su idioma original. El selector de sol y luna cambia entre modo claro y oscuro; la preferencia se guarda en el navegador. **Cerrar aplicación** detiene el servicio y cancela el trabajo activo de forma segura. Al cerrar la última pestaña con la X, el backend se detiene cuando expira el heartbeat, normalmente en unos 6 minutos. Una suspensión excepcionalmente larga del navegador puede retrasar o provocar esa detección.
 
 ### 🪟 Compilación heredada de Windows
 

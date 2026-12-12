@@ -4,6 +4,7 @@ import { Component, ElementRef, OnDestroy, OnInit, ViewChild, inject } from '@an
 import { FormsModule } from '@angular/forms';
 import { Subscription, firstValueFrom, interval } from 'rxjs';
 import { InfoTipComponent } from './info-tip.component';
+import { Translations } from './translations';
 import {
   AppState,
   TranscriptionApiService,
@@ -41,6 +42,9 @@ const MEDIA_EXTENSIONS = new Set([
   templateUrl: './app.component.html',
 })
 export class AppComponent implements OnInit, OnDestroy {
+  readonly translations = inject(Translations);
+  readonly t = (text: string): string => this.translations.t(text);
+
   applyPreset(): void {
     const presets: Record<string, { model: string; beam_size: number; temperature: number }> = {
       fast: { model: 'tiny', beam_size: 1, temperature: 0 },
@@ -199,7 +203,7 @@ export class AppComponent implements OnInit, OnDestroy {
                 if (event.type === HttpEventType.UploadProgress && event.total) {
                   const percentage = Math.round((event.loaded / event.total) * 100);
                   this.uploadProgress = percentage === 100
-                    ? `${this.filePath(file)}: validando audio/vídeo…`
+                    ? `${this.filePath(file)}: ${this.t('validando audio/vídeo…')}`
                     : `${this.filePath(file)}: ${percentage}%`;
                 } else if (event instanceof HttpResponse) {
                   resolve();
@@ -224,12 +228,12 @@ export class AppComponent implements OnInit, OnDestroy {
         this.folderInput.nativeElement.value = '';
       }
       this.uploadProgress = '';
-      const messages = [`${uploaded} archivo(s) añadido(s) a la cola.`];
+      const messages = [`${uploaded} ${this.t('archivo(s) añadido(s) a la cola.')}`];
       if (skipped) {
-        messages.push(`${skipped} archivo(s) incompatible(s) omitido(s).`);
+        messages.push(`${skipped} ${this.t('archivo(s) incompatible(s) omitido(s).')}`);
       }
       if (failures.length) {
-        messages.push(`No se pudieron añadir ${failures.length}: ${failures.slice(0, 3).join('; ')}`);
+        messages.push(`${this.t('No se pudieron añadir')} ${failures.length}: ${failures.slice(0, 3).join('; ')}`);
       }
       this.showNotice(messages.join(' '), failures.length > 0 || uploaded === 0);
       await this.refresh();
@@ -293,7 +297,7 @@ export class AppComponent implements OnInit, OnDestroy {
     const labels: Record<string, string> = {
       small: 'Pequeño · 0,5B', medium: 'Mediano · 1,5B', large: 'Grande · 7B',
     };
-    return model ? labels[model] ?? model : 'Sin seleccionar';
+    return this.t(model ? labels[model] ?? model : 'Sin seleccionar');
   }
 
   formatDuration(seconds: number): string {
@@ -302,12 +306,12 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   correctionStatusLabel(job: TranscriptionJob): string {
-    if (job.correction_status === 'done' && job.correction_has_rejected_changes) return 'Terminada con avisos';
+    if (job.correction_status === 'done' && job.correction_has_rejected_changes) return this.t('Terminada con avisos');
     const labels: Record<string, string> = {
       queued: 'En espera', running: 'Corrigiendo', cancelling: 'Cancelando',
       done: 'Corrección terminada', cancelled: 'Corrección cancelada', error: 'Error de corrección',
     };
-    return labels[job.correction_status] ?? job.correction_status;
+    return this.t(labels[job.correction_status] ?? job.correction_status);
   }
 
   trackJob(_index: number, job: TranscriptionJob): string {
@@ -342,19 +346,19 @@ export class AppComponent implements OnInit, OnDestroy {
   async uninstallModel(kind: 'whisper' | 'correction'): Promise<void> {
     if (this.modelRemovalBlocked) return;
     const model = kind === 'whisper' ? this.settings.model : this.settings.correction_model;
-    const label = kind === 'whisper' ? `Whisper ${model}` : `Corrección ${this.correctionModelLabel(model)}`;
+    const label = kind === 'whisper' ? `Whisper ${model}` : `${this.t('Corrección')} ${this.correctionModelLabel(model)}`;
     if (!window.confirm(
-      `¿Desinstalar ${label}? Se borrarán sus archivos locales, no tus transcripciones. ` +
-      (kind === 'whisper'
+      `${this.t('¿Desinstalar')} ${label}? ${this.t('Se borrarán sus archivos locales, no tus transcripciones.')} ` +
+      this.t(kind === 'whisper'
         ? 'Se descargará de nuevo al transcribir con este modelo. La caché puede estar compartida con otras aplicaciones.'
         : 'Tendrás que descargarlo de nuevo antes de corregir.'),
     )) return;
     this.removingModel = kind;
-    this.modelRemovalStatus[kind] = `Desinstalando ${label}…`;
+    this.modelRemovalStatus[kind] = `${this.t('Desinstalando')} ${label}…`;
     this.modelRemovalError[kind] = false;
     try {
       await firstValueFrom(this.api.uninstallModel(kind, model));
-      this.modelRemovalStatus[kind] = `${label} desinstalado. Tus transcripciones se conservan.`;
+      this.modelRemovalStatus[kind] = `${label} ${this.t('desinstalado. Tus transcripciones se conservan.')}`;
       await this.refresh();
     } catch (error: unknown) {
       this.modelRemovalStatus[kind] = this.errorMessage(error);
@@ -372,7 +376,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   async closeApplication(): Promise<void> {
     if (this.shuttingDown || !window.confirm(
-      '¿Cerrar Transcriptor IA? El trabajo activo se cancelará; las transcripciones completadas se conservarán.',
+      this.t('¿Cerrar Transcriptor IA? El trabajo activo se cancelará; las transcripciones completadas se conservarán.'),
     )) {
       return;
     }
@@ -463,7 +467,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.skippedFileExamples = skipped.slice(0, 3).map((file) => this.filePath(file));
     if (skipped.length) {
       this.showNotice(
-        `${skipped.length} archivo(s) incompatible(s) omitido(s)${this.skippedFileExamples.length
+        `${skipped.length} ${this.t('incompatible(s) omitido(s)')}${this.skippedFileExamples.length
           ? `: ${this.skippedFileExamples.join(', ')}`
           : ''}.`,
         true,
@@ -492,6 +496,6 @@ export class AppComponent implements OnInit, OnDestroy {
     if (error instanceof Error) {
       return error.message;
     }
-    return 'Se produjo un error inesperado en la interfaz local.';
+    return this.t('Se produjo un error inesperado en la interfaz local.');
   }
 }

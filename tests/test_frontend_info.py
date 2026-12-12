@@ -15,8 +15,8 @@ class FrontendInfoHelpTests(unittest.TestCase):
 
         self.assertGreaterEqual(len(help_items), 7)
         for item in help_items:
-            self.assertRegex(item, r'\btopic="[^"]+"')
-            self.assertRegex(item, r'\bexplanation="[^"]+"')
+            self.assertRegex(item, r'\[topic\]="[^"]+"')
+            self.assertRegex(item, r'\[explanation\]="[^"]+"')
 
     def test_help_triggers_include_the_technical_text_and_icon(self):
         template = (ROOT / "frontend/src/app/app.component.html").read_text(encoding="utf-8")
