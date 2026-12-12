@@ -148,7 +148,10 @@ haz una copia de tus transcripciones antes de ejecutarlos y revisa sus mensajes.
 - **Error al procesar un archivo:** comprueba que contenga audio reproducible,
   que haya espacio libre y consulta el mensaje y el registro del trabajo.
 - **Instalación fallida:** consulta `install.log` en el directorio del proyecto;
-  en Linux/macOS el instalador indica otra ruta si no puede escribir allí.
+  si falla la creación del entorno virtual en Windows, revisa las líneas
+  `Python venv` para conocer el error de Python. Comprueba los permisos, el
+  espacio disponible y la instalación de Python según el mensaje. En
+  Linux/macOS el instalador indica otra ruta si no puede escribir allí.
 - **No se abre la aplicación:** comprueba que la instalación haya terminado y
   vuelve a ejecutar el lanzador de tu sistema desde la carpeta del proyecto.
 
