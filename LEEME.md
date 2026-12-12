@@ -108,6 +108,10 @@ muestra un aviso cuando conserva pasajes originales. **No garantiza que el
 resultado sea fiel**: revisa el texto corregido frente al original y, si es
 necesario, frente al audio.
 
+Si una respuesta queda truncada, la aplicación reintenta ese fragmento dividido
+en partes más pequeñas. Si sigue fallando, conserva la transcripción original;
+puedes reintentar la corrección con otro modelo sin volver a transcribir.
+
 <a id="archivos"></a>
 ## 🔒 Archivos y privacidad
 

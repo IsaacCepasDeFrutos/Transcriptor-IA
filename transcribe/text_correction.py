@@ -454,7 +454,7 @@ def correct_text(text, directory, progress, cancelled) -> CorrectionResult:
     )
     model.eval()
     chunks = [
-        chunk
+        (chunk, 0)
         for line in re.split(r"\r\n|\r|\n", text)
         if line.strip()
         for chunk in split_text(line, tokenizer)
@@ -463,12 +463,16 @@ def correct_text(text, directory, progress, cancelled) -> CorrectionResult:
     has_rejected_changes = False
     started = time.monotonic()
     source_position = 0
-    for index, source in enumerate(chunks):
+    index = 0
+    while index < len(chunks):
+        source, retries = chunks[index]
         if cancelled():
             raise InterruptedError("Corrección cancelada.")
+        source_start = text.index(source, source_position)
         elapsed = time.monotonic() - started
-        eta = elapsed * (len(chunks) - index) / index if index else None
-        progress(index / len(chunks), eta, f"Corrigiendo fragmento {index + 1} de {len(chunks)}")
+        fraction = source_start / len(text)
+        eta = elapsed * (1 - fraction) / fraction if fraction else None
+        progress(fraction, eta, f"Corrigiendo fragmento {index + 1} de {len(chunks)}")
         messages = [
             {"role": "system", "content": (
                 "Corrige solo la ortografía y puntuación del texto. No traduzcas, no añadas ni "
@@ -488,26 +492,41 @@ def correct_text(text, directory, progress, cancelled) -> CorrectionResult:
                 pad_token_id=tokenizer.eos_token_id,
             )[0, inputs.shape[-1]:]
         if len(generated) >= 512 and generated[-1].item() != tokenizer.eos_token_id:
-            raise RuntimeError("La corrección quedó truncada; no se guardará el resultado incompleto.")
+            error = (
+                "La corrección quedó truncada; no se guardará el resultado incompleto. "
+                "Prueba a reintentar con otro modelo de corrección."
+            )
+            token_count = len(tokenizer.encode(source, add_special_tokens=False))
+            if retries >= 2 or token_count < 2:
+                raise RuntimeError(error)
+            try:
+                smaller_chunks = split_text(source, tokenizer, max_tokens=token_count // 2)
+            except ValueError as exc:
+                raise RuntimeError(error) from exc
+            if len(smaller_chunks) < 2:
+                raise RuntimeError(error)
+            chunks[index:index + 1] = [(chunk, retries + 1) for chunk in smaller_chunks]
+            progress(fraction, eta, "Corrección truncada; reintentando con fragmentos más pequeños.")
+            continue
         corrected = tokenizer.decode(generated, skip_special_tokens=True).strip()
         if not corrected:
             raise RuntimeError("El modelo devolvió un fragmento vacío.")
         if re.search(r"[\r\n]", corrected):
             corrected = _remove_model_line_breaks(source, corrected)
             has_rejected_changes = True
-        progress(index / len(chunks), eta, f"Validando fragmento {index + 1} de {len(chunks)}")
+        progress(fraction, eta, f"Validando fragmento {index + 1} de {len(chunks)}")
         correction = retain_safe_corrections(source, corrected)
         has_rejected_changes = has_rejected_changes or correction.has_rejected_changes
-        source_start = text.index(source, source_position)
         output.append(text[source_position:source_start])
         output.append(correction.text)
         source_position = source_start + len(source)
-        completed = (index + 1) / len(chunks)
+        completed = 1.0 if index + 1 == len(chunks) else source_position / len(text)
         elapsed = time.monotonic() - started
         message = "Corrigiendo texto"
         if has_rejected_changes:
             message += " (se conservaron pasajes originales por cambios dudosos)"
         progress(completed, elapsed * (1 - completed) / completed, message)
+        index += 1
     output.append(text[source_position:])
     result = "".join(output)
     if re.findall(r"\d+", text) != re.findall(r"\d+", result):

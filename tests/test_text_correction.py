@@ -154,6 +154,102 @@ class DocumentTests(unittest.TestCase):
                 self.assertEqual(result.text, text)
                 self.assertEqual(result.has_rejected_changes, add_line_breaks)
 
+    def test_truncated_fragment_is_retried_in_smaller_pieces(self):
+        import torch
+
+        class FakeTokenizer:
+            eos_token_id = 0
+
+            def __call__(self, value, **_kwargs):
+                return {"offset_mapping": [(index, index + 1) for index in range(len(value))]}
+
+            def encode(self, value, **_kwargs):
+                return list(value)
+
+            def apply_chat_template(self, messages, **_kwargs):
+                self.source = messages[-1]["content"]
+                return torch.tensor([[1]])
+
+            def decode(self, generated, **_kwargs):
+                return "".join(chr(item) for item in generated.tolist() if item)
+
+        tokenizer = FakeTokenizer()
+
+        class FakeModel:
+            def __init__(self, always_truncate=False):
+                self.sources = []
+                self.always_truncate = always_truncate
+
+            def eval(self):
+                pass
+
+            def generate(self, inputs, **_kwargs):
+                source = tokenizer.source
+                self.sources.append(source)
+                if self.always_truncate or len(source) > 24:
+                    return torch.tensor([[1] + [ord("x")] * 512])
+                return torch.tensor([[1] + [ord(char) for char in source.replace("firstt", "first")] + [0]])
+
+        text = "The firstt sentence.  The second sentence.\n\nLast line.\n"
+        model = FakeModel()
+        events = []
+        with patch("transformers.AutoTokenizer.from_pretrained", return_value=tokenizer), patch(
+            "transformers.AutoModelForCausalLM.from_pretrained", return_value=model
+        ):
+            result = correct_text(text, ".", lambda *event: events.append(event), lambda: False)
+        self.assertEqual(result.text, "The first sentence.  The second sentence.\n\nLast line.\n")
+        self.assertFalse(result.has_rejected_changes)
+        self.assertGreater(len(model.sources), 2)
+        self.assertTrue(any("fragmentos más pequeños" in event[2] for event in events))
+        fractions = [event[0] for event in events]
+        self.assertEqual(fractions, sorted(fractions))
+        self.assertEqual(fractions[-1], 1.0)
+
+        model = FakeModel(always_truncate=True)
+        with patch("transformers.AutoTokenizer.from_pretrained", return_value=tokenizer), patch(
+            "transformers.AutoModelForCausalLM.from_pretrained", return_value=model
+        ), self.assertRaisesRegex(RuntimeError, "truncada"):
+            correct_text(text, ".", lambda *_args: None, lambda: False)
+        self.assertLessEqual(len(model.sources), 3)
+        with patch("transformers.AutoTokenizer.from_pretrained", return_value=tokenizer), patch(
+            "transformers.AutoModelForCausalLM.from_pretrained", return_value=model
+        ), self.assertRaisesRegex(RuntimeError, "truncada"):
+            correct_text("x", ".", lambda *_args: None, lambda: False)
+
+    def test_cancellation_is_checked_before_retrying_truncated_fragment(self):
+        import torch
+
+        class FakeTokenizer:
+            eos_token_id = 0
+
+            def __call__(self, value, **_kwargs):
+                return {"offset_mapping": [(index, index + 1) for index in range(len(value))]}
+
+            def encode(self, value, **_kwargs):
+                return list(value)
+
+            def apply_chat_template(self, messages, **_kwargs):
+                return torch.tensor([[1]])
+
+        class FakeModel:
+            def eval(self):
+                pass
+
+            def generate(self, inputs, **_kwargs):
+                return torch.tensor([[1] + [1] * 512])
+
+        cancelled = False
+
+        def progress(_fraction, _eta, message):
+            nonlocal cancelled
+            if "fragmentos más pequeños" in message:
+                cancelled = True
+
+        with patch("transformers.AutoTokenizer.from_pretrained", return_value=FakeTokenizer()), patch(
+            "transformers.AutoModelForCausalLM.from_pretrained", return_value=FakeModel()
+        ), self.assertRaises(InterruptedError):
+            correct_text("This is an example of a longer English sentence.", ".", progress, lambda: cancelled)
+
     def test_corrected_documents_have_separate_paragraphs(self):
         from docx import Document
         from odf.opendocument import load
