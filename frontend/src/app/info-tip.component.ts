@@ -18,7 +18,7 @@ import { Translations } from './translations';
         <button
           type="button"
           class="info-tip__button"
-          [attr.aria-label]="translations.t('Más información sobre ') + topic"
+          [attr.aria-label]="translations.t('tooltip.more_info', { topic })"
           [attr.aria-describedby]="tooltipId"
           [attr.aria-expanded]="isOpen"
           [attr.aria-controls]="tooltipId"

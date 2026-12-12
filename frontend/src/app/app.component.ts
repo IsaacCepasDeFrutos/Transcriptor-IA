@@ -35,6 +35,12 @@ const MEDIA_EXTENSIONS = new Set([
   'mpeg', 'mpg', '3gp', '3g2', 'ts', 'm2ts', 'mts',
 ]);
 
+type Text = { key: string; params?: Record<string, string | number | Text> } | { raw: string };
+const text = (key: string, params?: Record<string, string | number | Text>): Text => ({ key, params });
+const raw = (value: string): Text => ({ raw: value });
+const lookup = (labels: Record<string, string>, code: string): string | undefined =>
+  Object.prototype.hasOwnProperty.call(labels, code) ? labels[code] : undefined;
+
 @Component({
   selector: 'app-root',
   standalone: true,
@@ -43,7 +49,16 @@ const MEDIA_EXTENSIONS = new Set([
 })
 export class AppComponent implements OnInit, OnDestroy {
   readonly translations = inject(Translations);
-  readonly t = (text: string): string => this.translations.t(text);
+  readonly t = (key: string, params?: Record<string, string | number>): string => this.translations.t(key, params);
+
+  render(value: Text): string {
+    if ('raw' in value) return value.raw;
+    const params: Record<string, string | number> = {};
+    for (const [name, param] of Object.entries(value.params ?? {})) {
+      params[name] = typeof param === 'object' ? this.render(param) : param;
+    }
+    return this.t(value.key, params);
+  }
 
   applyPreset(): void {
     const presets: Record<string, { model: string; beam_size: number; temperature: number }> = {
@@ -60,7 +75,7 @@ export class AppComponent implements OnInit, OnDestroy {
   private heartbeatSubscription?: Subscription;
   private refreshing = false;
   private initialized = false;
-  private connectionErrorMessage = '';
+  private connectionErrorMessage: Text | null = null;
   private readonly clientId = this.getClientId();
   @ViewChild('filesInput') private filesInput?: ElementRef<HTMLInputElement>;
   @ViewChild('folderInput') private folderInput?: ElementRef<HTMLInputElement>;
@@ -79,16 +94,16 @@ export class AppComponent implements OnInit, OnDestroy {
   skippedFileExamples: string[] = [];
   folderSelectionEmpty = false;
   readonly folderSelectionSupported = 'webkitdirectory' in document.createElement('input');
-  notice = '';
+  notice: Text[] = [];
   noticeIsError = false;
   settingsStatus = '';
-  uploadProgress = '';
+  uploadProgress: Text | null = null;
   uploading = false;
   savingSettings = false;
   requestingCorrectionDownload = false;
-  correctionModelRequestError = '';
+  correctionModelRequestError: Text | null = null;
   removingModel: 'whisper' | 'correction' | null = null;
-  modelRemovalStatus = { whisper: '', correction: '' };
+  modelRemovalStatus: Record<'whisper' | 'correction', Text | null> = { whisper: null, correction: null };
   modelRemovalError = { whisper: false, correction: false };
   shuttingDown = false;
   draggingFiles = false;
@@ -116,13 +131,13 @@ export class AppComponent implements OnInit, OnDestroy {
     try {
       document.cookie = `${THEME_COOKIE}=${theme}; Max-Age=31536000; Path=/; SameSite=Strict`;
       if (this.readThemeCookie() !== theme) {
-        this.showNotice('No se pudo guardar la preferencia de apariencia en este navegador.', true);
+        this.showNotice('notice.theme_save_error', true);
       }
     } catch (error: unknown) {
       if (!(error instanceof DOMException) || error.name !== 'SecurityError') {
         throw error;
       }
-      this.showNotice('No se pudo guardar la preferencia de apariencia en este navegador.', true);
+      this.showNotice('notice.theme_save_error', true);
     }
   }
 
@@ -140,7 +155,7 @@ export class AppComponent implements OnInit, OnDestroy {
       if (!(error instanceof DOMException) || error.name !== 'SecurityError') {
         throw error;
       }
-      this.showNotice('No se pudo leer la preferencia de apariencia en este navegador.', true);
+      this.showNotice('notice.theme_read_error', true);
       return undefined;
     }
   }
@@ -156,7 +171,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.setSelectedFiles(files);
     this.folderSelectionEmpty = files.length === 0;
     if (this.folderSelectionEmpty) {
-      this.showNotice('No se encontraron archivos en la carpeta seleccionada; puede estar vacía o no contener medios compatibles.');
+      this.showNotice('notice.empty_folder');
     }
   }
 
@@ -180,10 +195,10 @@ export class AppComponent implements OnInit, OnDestroy {
     if (!this.selectedFiles.length || this.uploading) {
       this.showNotice(
         this.skippedFileCount
-          ? 'No se encontró ningún archivo multimedia compatible en la selección.'
+          ? 'notice.no_compatible_files'
           : this.folderSelectionEmpty
-            ? 'La carpeta seleccionada no contiene archivos para añadir.'
-          : 'Selecciona al menos un archivo multimedia.',
+            ? 'notice.folder_no_files'
+          : 'notice.select_files',
         true,
       );
       return;
@@ -193,7 +208,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.uploading = true;
     this.showNotice('');
     let uploaded = 0;
-    const failures: string[] = [];
+    const failures: Text[] = [];
     try {
       for (const file of files) {
         try {
@@ -203,8 +218,8 @@ export class AppComponent implements OnInit, OnDestroy {
                 if (event.type === HttpEventType.UploadProgress && event.total) {
                   const percentage = Math.round((event.loaded / event.total) * 100);
                   this.uploadProgress = percentage === 100
-                    ? `${this.filePath(file)}: ${this.t('validando audio/vídeo…')}`
-                    : `${this.filePath(file)}: ${percentage}%`;
+                    ? text('upload.validating_file', { file: this.filePath(file) })
+                    : text('upload.percentage', { file: this.filePath(file), percentage });
                 } else if (event instanceof HttpResponse) {
                   resolve();
                 }
@@ -214,7 +229,7 @@ export class AppComponent implements OnInit, OnDestroy {
           });
           uploaded += 1;
         } catch (error: unknown) {
-          failures.push(`${this.filePath(file)}: ${this.errorMessage(error)}`);
+          failures.push(text('upload.failure_detail', { file: this.filePath(file), error: this.errorMessage(error) }));
         }
       }
       this.selectedFiles = [];
@@ -227,19 +242,21 @@ export class AppComponent implements OnInit, OnDestroy {
       if (this.folderInput) {
         this.folderInput.nativeElement.value = '';
       }
-      this.uploadProgress = '';
-      const messages = [`${uploaded} ${this.t('archivo(s) añadido(s) a la cola.')}`];
+      this.uploadProgress = null;
+      const messages = [text('upload.added_count', { count: uploaded })];
       if (skipped) {
-        messages.push(`${skipped} ${this.t('archivo(s) incompatible(s) omitido(s).')}`);
+        messages.push(text('upload.skipped_count', { count: skipped }));
       }
       if (failures.length) {
-        messages.push(`${this.t('No se pudieron añadir')} ${failures.length}: ${failures.slice(0, 3).join('; ')}`);
+        const details = failures.slice(0, 3);
+        messages.push(text('upload.failed_count', { count: failures.length }));
+        messages.push(...details);
       }
-      this.showNotice(messages.join(' '), failures.length > 0 || uploaded === 0);
+      this.setNotice(messages, failures.length > 0 || uploaded === 0);
       await this.refresh();
     } finally {
       this.uploading = false;
-      this.uploadProgress = '';
+      this.uploadProgress = null;
     }
   }
 
@@ -251,10 +268,10 @@ export class AppComponent implements OnInit, OnDestroy {
     try {
       const response = await firstValueFrom(this.api.saveSettings({ ...this.settings }));
       this.settings = { ...response.settings };
-      this.settingsStatus = 'Configuración guardada';
+      this.settingsStatus = 'settings.saved';
       window.setTimeout(() => (this.settingsStatus = ''), 2500);
     } catch (error: unknown) {
-      this.showNotice(this.errorMessage(error), true);
+      this.setNotice([this.errorMessage(error)], true);
     } finally {
       this.savingSettings = false;
     }
@@ -264,10 +281,10 @@ export class AppComponent implements OnInit, OnDestroy {
     try {
       await firstValueFrom(this.api.saveSettings({ ...this.settings }));
       await firstValueFrom(this.api.startQueue());
-      this.showNotice('Procesamiento iniciado.');
+      this.showNotice('notice.processing_started');
       await this.refresh();
     } catch (error: unknown) {
-      this.showNotice(this.errorMessage(error), true);
+      this.setNotice([this.errorMessage(error)], true);
     }
   }
 
@@ -280,7 +297,7 @@ export class AppComponent implements OnInit, OnDestroy {
       this.showNotice('');
       await this.refresh();
     } catch (error: unknown) {
-      this.showNotice(this.errorMessage(error), true);
+      this.setNotice([this.errorMessage(error)], true);
     }
   }
 
@@ -295,9 +312,10 @@ export class AppComponent implements OnInit, OnDestroy {
 
   correctionModelLabel(model: string | null): string {
     const labels: Record<string, string> = {
-      small: 'Pequeño · 0,5B', medium: 'Mediano · 1,5B', large: 'Grande · 7B',
+      small: 'model.small', medium: 'model.medium', large: 'model.large',
     };
-    return this.t(model ? labels[model] ?? model : 'Sin seleccionar');
+    const key = model ? lookup(labels, model) : 'model.unselected';
+    return key ? this.t(key) : model ?? '';
   }
 
   formatDuration(seconds: number): string {
@@ -306,12 +324,31 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   correctionStatusLabel(job: TranscriptionJob): string {
-    if (job.correction_status === 'done' && job.correction_has_rejected_changes) return this.t('Terminada con avisos');
+    if (job.correction_status === 'done' && job.correction_has_rejected_changes) return this.t('correction.warnings');
     const labels: Record<string, string> = {
-      queued: 'En espera', running: 'Corrigiendo', cancelling: 'Cancelando',
-      done: 'Corrección terminada', cancelled: 'Corrección cancelada', error: 'Error de corrección',
+      queued: 'correction.queued', running: 'correction.running', cancelling: 'correction.cancelling',
+      done: 'correction.done', cancelled: 'correction.cancelled', error: 'correction.error',
     };
-    return this.t(labels[job.correction_status] ?? job.correction_status);
+    const key = lookup(labels, job.correction_status);
+    return key ? this.t(key) : job.correction_status;
+  }
+
+  jobStatusLabel(status: string): string {
+    const labels: Record<string, string> = {
+      queued: 'job.queued', running: 'job.running', paused: 'job.paused',
+      cancelling: 'job.cancelling', cancelled: 'job.cancelled', done: 'job.done', error: 'job.error',
+    };
+    const key = lookup(labels, status);
+    return key ? this.t(key) : status;
+  }
+
+  downloadPhaseLabel(phase: string): string {
+    const labels: Record<string, string> = {
+      preparing: 'download.preparing', downloading: 'download.downloading',
+      verifying: 'download.verifying', done: 'download.done', error: 'download.error',
+    };
+    const key = lookup(labels, phase);
+    return key ? this.t(key) : phase;
   }
 
   trackJob(_index: number, job: TranscriptionJob): string {
@@ -324,7 +361,7 @@ export class AppComponent implements OnInit, OnDestroy {
     const info = this.state.correction_models[model];
     if (!info || info.installed) return;
     this.requestingCorrectionDownload = true;
-    this.correctionModelRequestError = '';
+    this.correctionModelRequestError = null;
     try {
       await firstValueFrom(this.api.installCorrectionModel(model));
       await this.refresh();
@@ -346,19 +383,22 @@ export class AppComponent implements OnInit, OnDestroy {
   async uninstallModel(kind: 'whisper' | 'correction'): Promise<void> {
     if (this.modelRemovalBlocked) return;
     const model = kind === 'whisper' ? this.settings.model : this.settings.correction_model;
-    const label = kind === 'whisper' ? `Whisper ${model}` : `${this.t('Corrección')} ${this.correctionModelLabel(model)}`;
+    const modelKeys: Record<string, string> = { small: 'model.small', medium: 'model.medium', large: 'model.large' };
+    const modelKey = lookup(modelKeys, model);
+    const label = kind === 'whisper' ? text('model.whisper_label', { model }) :
+      text('model.correction_label', { model: modelKey ? text(modelKey) : raw(model) });
     if (!window.confirm(
-      `${this.t('¿Desinstalar')} ${label}? ${this.t('Se borrarán sus archivos locales, no tus transcripciones.')} ` +
+      `${this.t('model.confirm_uninstall', { model: this.render(label) })} ` +
       this.t(kind === 'whisper'
-        ? 'Se descargará de nuevo al transcribir con este modelo. La caché puede estar compartida con otras aplicaciones.'
-        : 'Tendrás que descargarlo de nuevo antes de corregir.'),
+        ? 'model.whisper_redownload'
+        : 'model.correction_redownload'),
     )) return;
     this.removingModel = kind;
-    this.modelRemovalStatus[kind] = `${this.t('Desinstalando')} ${label}…`;
+    this.modelRemovalStatus[kind] = text('model.removing_label', { model: label });
     this.modelRemovalError[kind] = false;
     try {
       await firstValueFrom(this.api.uninstallModel(kind, model));
-      this.modelRemovalStatus[kind] = `${label} ${this.t('desinstalado. Tus transcripciones se conservan.')}`;
+      this.modelRemovalStatus[kind] = text('model.removed_label', { model: label });
       await this.refresh();
     } catch (error: unknown) {
       this.modelRemovalStatus[kind] = this.errorMessage(error);
@@ -376,21 +416,21 @@ export class AppComponent implements OnInit, OnDestroy {
 
   async closeApplication(): Promise<void> {
     if (this.shuttingDown || !window.confirm(
-      this.t('¿Cerrar Transcriptor IA? El trabajo activo se cancelará; las transcripciones completadas se conservarán.'),
+      this.t('app.confirm_close'),
     )) {
       return;
     }
     this.shuttingDown = true;
-    this.showNotice('Cerrando el servicio local y limpiando cargas temporales…');
+    this.showNotice('app.closing');
     try {
       await firstValueFrom(this.api.shutdown());
       this.pollSubscription?.unsubscribe();
       this.heartbeatSubscription?.unsubscribe();
       this.connectionState = 'disconnected';
-      this.showNotice('Cierre solicitado. Se conservarán las transcripciones completadas; puedes cerrar esta pestaña.');
+      this.showNotice('app.closed');
     } catch (error: unknown) {
       this.shuttingDown = false;
-      this.showNotice(this.errorMessage(error), true);
+      this.setNotice([this.errorMessage(error)], true);
     }
   }
 
@@ -418,10 +458,10 @@ export class AppComponent implements OnInit, OnDestroy {
     try {
       this.state = await firstValueFrom(this.api.getState());
       this.connectionState = 'connected';
-      if (this.connectionErrorMessage && this.notice === this.connectionErrorMessage) {
+      if (this.connectionErrorMessage && this.notice[0] === this.connectionErrorMessage) {
         this.showNotice('');
       }
-      this.connectionErrorMessage = '';
+      this.connectionErrorMessage = null;
       if (!this.initialized) {
         this.settings = { ...this.state.settings };
         this.initialized = true;
@@ -429,7 +469,7 @@ export class AppComponent implements OnInit, OnDestroy {
     } catch (error: unknown) {
       this.connectionState = 'disconnected';
       this.connectionErrorMessage = this.errorMessage(error);
-      this.showNotice(this.connectionErrorMessage, true);
+      this.setNotice([this.connectionErrorMessage], true);
     } finally {
       this.refreshing = false;
     }
@@ -450,12 +490,16 @@ export class AppComponent implements OnInit, OnDestroy {
       return;
     }
     this.api.heartbeat(this.clientId).subscribe({
-      error: (error: unknown) => this.showNotice(this.errorMessage(error), true),
+      error: (error: unknown) => this.setNotice([this.errorMessage(error)], true),
     });
   }
 
-  private showNotice(message: string, isError = false): void {
-    this.notice = message;
+  private showNotice(key: string, isError = false): void {
+    this.setNotice(key ? [text(key)] : [], isError);
+  }
+
+  private setNotice(messages: Text[], isError = false): void {
+    this.notice = messages;
     this.noticeIsError = isError;
   }
 
@@ -466,12 +510,9 @@ export class AppComponent implements OnInit, OnDestroy {
     this.skippedFileCount = skipped.length;
     this.skippedFileExamples = skipped.slice(0, 3).map((file) => this.filePath(file));
     if (skipped.length) {
-      this.showNotice(
-        `${skipped.length} ${this.t('incompatible(s) omitido(s)')}${this.skippedFileExamples.length
-          ? `: ${this.skippedFileExamples.join(', ')}`
-          : ''}.`,
-        true,
-      );
+      this.setNotice([text('media.skipped_notice', {
+        count: skipped.length, examples: this.skippedFileExamples.join(', '),
+      })], true);
     } else {
       this.showNotice('');
     }
@@ -486,16 +527,16 @@ export class AppComponent implements OnInit, OnDestroy {
     return file.webkitRelativePath || file.name;
   }
 
-  private errorMessage(error: unknown): string {
+  private errorMessage(error: unknown): Text {
     if (error instanceof HttpErrorResponse) {
       const payload = error.error;
       if (payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string') {
-        return payload.error;
+        return raw(payload.error);
       }
     }
     if (error instanceof Error) {
-      return error.message;
+      return raw(error.message);
     }
-    return this.t('Se produjo un error inesperado en la interfaz local.');
+    return text('error.unexpected');
   }
 }
