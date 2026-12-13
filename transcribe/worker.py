@@ -372,14 +372,37 @@ class TranscriptionWorker(threading.Thread):
                 logger.info(f"[Worker #{self.worker_id}] Transcribiendo con: lang={language or 'auto'}, temp={temperature}, beam={beam_size}")
                 self.event_bus.emit(EventType.LOG, f"🎙️  Transcribiendo segmento {idx+1}/{n_segments} (lang={language or 'auto'}, temp={temperature}, beam={beam_size})...")
                 t0 = time.time()
-                
+
+                def _on_whisper_progress(frac, _idx=idx, _dur=segment_duration):
+                    try:
+                        if not (file_duration and file_duration > 0 and _dur):
+                            return
+                        done = total_transcribed_seconds + frac * _dur
+                        tw = remaining * transcribe_frac * min(1.0, done / file_duration)
+                        pv = min(1.0, model_weight + prep_completed_weight + tw + post_completed_weight)
+                        eta = estimate_eta_seconds_by_time(done)
+                        self.job.update_status(f"Transcribiendo segmento {_idx+1}/{n_segments}", pv, eta)
+                        self.event_bus.emit(EventType.JOB_UPDATE, {
+                            'job_id': self.job.job_id,
+                            'file_path': str(self.job.file_path),
+                            'file_name': self.job.file_path.name,
+                            'file_duration': file_duration,
+                            'progress': pv,
+                            'status': self.job.status_message,
+                            'eta': eta
+                        })
+                        self.event_bus.emit(EventType.PROGRESS, pv)
+                    except Exception:
+                        pass
+
                 result = transcribe_with_model(
                     model, 
                     file_to_transcribe, 
                     None,
                     language=language,
                     temperature=temperature,
-                    beam_size=beam_size
+                    beam_size=beam_size,
+                    progress_callback=_on_whisper_progress
                 )
                 t1 = time.time()
                 _transcribe_elapsed = t1 - t0
