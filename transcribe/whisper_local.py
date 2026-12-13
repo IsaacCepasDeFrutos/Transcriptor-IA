@@ -7,6 +7,9 @@ from typing import Optional
 import logging
 import time
 import os
+import sys
+import types
+import contextlib
 
 # Configurar logging
 logger = logging.getLogger(__name__)
@@ -140,7 +143,8 @@ def transcribe_file(model_name: str, device: str, file_path: str, segment: tuple
         
         _t0 = time.time()
         try:
-            result = model.transcribe(file_to_transcribe, **transcribe_options)
+            with _whisper_progress_hook(progress_callback):
+                result = model.transcribe(file_to_transcribe, **transcribe_options)
         except Exception as transcribe_error:
             logger.error(f"[transcribe_file] Error durante la transcripción: {type(transcribe_error).__name__}: {transcribe_error}")
             raise
@@ -169,8 +173,37 @@ def transcribe_file(model_name: str, device: str, file_path: str, segment: tuple
         raise
 
 
+@contextlib.contextmanager
+def _whisper_progress_hook(callback):
+    """Reporta el avance interno de Whisper (fracción 0-1) mediante su barra tqdm."""
+    module = sys.modules.get("whisper.transcribe")
+    if callback is None or module is None or not hasattr(module, "tqdm"):
+        yield
+        return
+
+    import tqdm as _tqdm
+
+    class _ProgressBar(_tqdm.tqdm):
+        def update(self, n=1):
+            result = super().update(n)
+            try:
+                if self.total:
+                    callback(min(1.0, self.n / self.total))
+            except Exception:
+                pass
+            return result
+
+    original = module.tqdm
+    module.tqdm = types.SimpleNamespace(tqdm=_ProgressBar)
+    try:
+        yield
+    finally:
+        module.tqdm = original
+
+
 def transcribe_with_model(model, file_path, segment: Optional[tuple] = None,
-                         language: str = None, temperature: float = 0.0, beam_size: int = 5):
+                         language: str = None, temperature: float = 0.0, beam_size: int = 5,
+                         progress_callback=None):
     """Transcribe using an already-loaded `model`.
 
     Returns the full `result` dict returned by Whisper (includes `text` and `segments`).
