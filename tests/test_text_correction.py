@@ -208,13 +208,68 @@ class DocumentTests(unittest.TestCase):
         model = FakeModel(always_truncate=True)
         with patch("transformers.AutoTokenizer.from_pretrained", return_value=tokenizer), patch(
             "transformers.AutoModelForCausalLM.from_pretrained", return_value=model
-        ), self.assertRaisesRegex(RuntimeError, "truncada"):
-            correct_text(text, ".", lambda *_args: None, lambda: False)
-        self.assertLessEqual(len(model.sources), 3)
+        ):
+            result = correct_text(text, ".", lambda *_args: None, lambda: False)
+        self.assertEqual(result.text, text)
+        self.assertTrue(result.has_rejected_changes)
         with patch("transformers.AutoTokenizer.from_pretrained", return_value=tokenizer), patch(
             "transformers.AutoModelForCausalLM.from_pretrained", return_value=model
-        ), self.assertRaisesRegex(RuntimeError, "truncada"):
-            correct_text("x", ".", lambda *_args: None, lambda: False)
+        ):
+            result = correct_text("x", ".", lambda *_args: None, lambda: False)
+        self.assertEqual(result.text, "x")
+
+    def test_memory_failure_splits_fragment_and_fails_when_unsplittable(self):
+        import torch
+
+        class FakeTokenizer:
+            eos_token_id = 0
+
+            def __init__(self):
+                self.source = ""
+
+            def __call__(self, text, add_special_tokens=False, return_offsets_mapping=False):
+                return {"offset_mapping": [(index, index + 1) for index in range(len(text))]}
+
+            def encode(self, text, add_special_tokens=False):
+                return [ord(char) for char in text]
+
+            def apply_chat_template(self, messages, **_kwargs):
+                self.source = messages[-1]["content"]
+                return torch.tensor([[1, 2]])
+
+            def decode(self, tokens, skip_special_tokens=True):
+                return "".join(chr(int(token)) for token in tokens if int(token) > 0)
+
+        tokenizer = FakeTokenizer()
+
+        class FakeModel:
+            def __init__(self, limit):
+                self.limit = limit
+                self.calls = 0
+
+            def eval(self):
+                pass
+
+            def generate(self, inputs, **_kwargs):
+                self.calls += 1
+                if len(tokenizer.source) > self.limit:
+                    raise MemoryError()
+                return torch.tensor([[1, 2] + [ord(c) for c in tokenizer.source] + [0]])
+
+        text = "Una frase larga de prueba."
+        model = FakeModel(limit=10)
+        with patch("transformers.AutoTokenizer.from_pretrained", return_value=tokenizer), patch(
+            "transformers.AutoModelForCausalLM.from_pretrained", return_value=model
+        ):
+            result = correct_text(text, ".", lambda *_args: None, lambda: False)
+        self.assertEqual(result.text, text)
+        self.assertGreater(model.calls, 2)
+
+        model = FakeModel(limit=0)
+        with patch("transformers.AutoTokenizer.from_pretrained", return_value=tokenizer), patch(
+            "transformers.AutoModelForCausalLM.from_pretrained", return_value=model
+        ), self.assertRaises(MemoryError):
+            correct_text(text, ".", lambda *_args: None, lambda: False)
 
     def test_cancellation_is_checked_before_retrying_truncated_fragment(self):
         import torch
