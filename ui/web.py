@@ -1,5 +1,6 @@
 """Loopback-only web interface for local transcription."""
 from collections import deque
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
@@ -22,16 +23,12 @@ from transcribe.model_manager import QueueModelManager
 from transcribe.settings import PRESETS, OutputFormat, TranscriptStyle, TranscriptionSettings
 from transcribe.text_correction import MODELS, correct_text, correction_error_message, install_model, model_directory, model_installed, read_document, recommended_model, write_document
 from ui.event_bus import EventBus, EventType
+from ui.lifecycle import DEFAULT_IDLE_MINUTES, LifecycleManager
 
 logger = logging.getLogger(__name__)
 HOST = "127.0.0.1"
 CHUNK_SIZE = 1024 * 1024
-CLIENT_HEARTBEAT_SECONDS = 15
-CLIENT_LEASE_SECONDS = 300
-CLIENT_SHUTDOWN_GRACE_SECONDS = 60
-CLIENT_STARTUP_GRACE_SECONDS = 180
-CLIENT_MONITOR_INTERVAL_SECONDS = 5
-CLIENT_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{16,128}\Z")
+CLIENT_MONITOR_INTERVAL_SECONDS = 1
 ALLOWED_EXTENSIONS = {
     ".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma",
     ".aiff", ".aif", ".amr", ".ac3", ".mka", ".mpa", ".mp2", ".caf",
@@ -43,6 +40,7 @@ DEFAULT_SETTINGS = {
     "segment_videos": False, "language": "auto",
     "temperature": 0.0, "beam_size": 5,
     "auto_correct": True, "correction_model": None,
+    "idle_enabled": True, "idle_minutes": DEFAULT_IDLE_MINUTES,
 }
 FAST_MODE_NOTICE = "Se ha retirado «Modo rápido»: no aplicaba una optimización real. Tus demás ajustes se conservan."
 WHISPER_MODEL_FILES = {
@@ -56,53 +54,6 @@ def whisper_model_path(name):
         raise ValueError("Modelo de transcripción no válido.")
     cache = Path(os.getenv("XDG_CACHE_HOME", str(Path.home() / ".cache")))
     return cache / "whisper" / WHISPER_MODEL_FILES[name]
-
-
-class ClientLeaseRegistry:
-    """Track browser tabs without relying on unload events."""
-    def __init__(
-        self,
-        lease_seconds=CLIENT_LEASE_SECONDS,
-        shutdown_grace_seconds=CLIENT_SHUTDOWN_GRACE_SECONDS,
-        startup_grace_seconds=CLIENT_STARTUP_GRACE_SECONDS,
-        clock=None,
-    ):
-        self.lease_seconds = lease_seconds
-        self.shutdown_grace_seconds = shutdown_grace_seconds
-        self.startup_grace_seconds = startup_grace_seconds
-        self._clock = clock or time.monotonic
-        self._lock = threading.Lock()
-        self._clients = {}
-        self._has_seen_client = False
-        self._no_clients_since = self._clock()
-
-    def heartbeat(self, client_id):
-        if not isinstance(client_id, str) or not CLIENT_ID_PATTERN.fullmatch(client_id):
-            raise ValueError("Identificador de pestaña no válido.")
-        now = self._clock()
-        with self._lock:
-            self._clients[client_id] = now
-            self._has_seen_client = True
-            self._no_clients_since = None
-
-    def should_shutdown(self):
-        now = self._clock()
-        with self._lock:
-            expired = [
-                client_id for client_id, last_seen in self._clients.items()
-                if now - last_seen >= self.lease_seconds
-            ]
-            for client_id in expired:
-                del self._clients[client_id]
-
-            if self._clients:
-                self._no_clients_since = None
-                return False
-
-            if self._no_clients_since is None:
-                self._no_clients_since = now
-            grace = self.shutdown_grace_seconds if self._has_seen_client else self.startup_grace_seconds
-            return now - self._no_clients_since >= grace
 
 
 def default_web_root():
@@ -183,7 +134,9 @@ def _validate_settings(raw):
     beam = settings["beam_size"]
     if isinstance(beam, bool) or not isinstance(beam, int) or not 1 <= beam <= 10:
         raise ValueError("Beam size debe estar entre 1 y 10.")
-    for key in ("segment_videos", "auto_correct"):
+    if type(settings["idle_minutes"]) is not int or not 1 <= settings["idle_minutes"] <= 1440:
+        raise ValueError("El tiempo de inactividad debe ser de 1 a 1440 minutos.")
+    for key in ("segment_videos", "auto_correct", "idle_enabled"):
         if not isinstance(settings[key], bool):
             raise ValueError(f"{key} debe ser booleano.")
     if "fast_mode" in settings and not isinstance(settings["fast_mode"], bool):
@@ -229,6 +182,7 @@ class TranscriptionService:
         self._pending = deque()
         self._queue_started = False
         self._correction_pending = deque()
+        self._automatic_pending = deque()
         self._model_download = {
             "status": "idle", "phase": "idle", "model": None, "error": None,
             "message": "", "completed_files": 0, "total_files": None, "logs": [],
@@ -242,9 +196,51 @@ class TranscriptionService:
         self._dispatcher = None
         self._events = EventBus()
         self._stopping = False
+        self._transfers = 0
         self._models = QueueModelManager()
         if migrate_fast_mode:
             self.set_settings(self.settings)
+
+    def _ensure_open(self):
+        if self._stopping:
+            raise ValueError("La aplicación se está cerrando.")
+
+    @contextmanager
+    def transfer(self):
+        with self._lock:
+            self._ensure_open()
+            self._transfers += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._transfers -= 1
+
+    def _busy(self):
+        return bool(self._transfers or self._dispatcher or self._model_download["status"] == "running")
+
+    def lifecycle_state(self, lifecycle, *, check_shutdown=False):
+        with self._lock:
+            state = lifecycle.state(self._busy(), self.settings["idle_enabled"], self.settings["idle_minutes"])
+            # Reserve shutdown under the same lock as starting work.
+            if state["phase"] == "closing":
+                if check_shutdown:
+                    self._stopping = True
+                elif not self._stopping:
+                    state.update(phase="countdown", remaining_seconds=0)
+            return state
+
+    def request_shutdown(self, lifecycle, mode):
+        with self._lock:
+            if mode == "wait":
+                lifecycle.close_after_queue()
+                return False
+            if mode not in ("idle", "cancel"):
+                raise ValueError("Modo de cierre no válido.")
+            if mode == "idle" and self._busy():
+                raise ValueError("Hay trabajos en curso. Confirma cómo quieres cerrar la aplicación.")
+            self._stopping = True
+            return True
 
     def add_stream(self, filename, stream, length, relative_path=None):
         safe_path = _safe_relative_filename(relative_path if relative_path is not None else filename)
@@ -274,6 +270,7 @@ class TranscriptionService:
                     f"El archivo no contiene audio/vídeo válido: {validation['error'] or 'formato no reconocido'}"
                 )
             with self._lock:
+                self._ensure_open()
                 self._jobs[job_id] = {
                     "id": job_id, "name": safe_path.as_posix(), "path": target,
                     "staging": staging, "status": "queued", "progress": 0.0,
@@ -324,11 +321,11 @@ class TranscriptionService:
 
     def start_queue(self):
         with self._lock:
+            self._ensure_open()
             if not any(self._jobs[jid]["status"] == "queued" for jid in self._pending):
                 raise ValueError("La cola está vacía.")
             self._queue_started = True
             if not self._dispatcher or not self._dispatcher.is_alive():
-                self._stopping = False
                 self._dispatcher = threading.Thread(target=self._dispatch, name="transcription-queue", daemon=True)
                 self._dispatcher.start()
 
@@ -336,6 +333,7 @@ class TranscriptionService:
         if not isinstance(name, str) or name not in MODELS:
             raise ValueError("Modelo de corrección no válido.")
         with self._lock:
+            self._ensure_open()
             if self._model_download["status"] == "running":
                 if self._model_download["model"] == name:
                     return
@@ -383,7 +381,7 @@ class TranscriptionService:
                 raise ValueError("La carpeta del modelo está redirigida; no se puede desinstalar desde la aplicación.")
             if not target.exists():
                 raise ValueError("El modelo ya no está instalado.")
-            self._models.release()
+            self._release_models()
             if kind == "whisper":
                 target.unlink()
             else:
@@ -433,6 +431,7 @@ class TranscriptionService:
 
     def correct(self, job_id):
         with self._lock:
+            self._ensure_open()
             record = self._require_job(job_id)
             if record["status"] != "done" or not record["output"]:
                 raise ValueError("La transcripción todavía no está disponible.")
@@ -444,11 +443,10 @@ class TranscriptionService:
                 raise ValueError("La corrección ya está en curso.")
             self._enqueue_correction(record, self.settings["correction_model"])
             if not self._dispatcher or not self._dispatcher.is_alive():
-                self._stopping = False
                 self._dispatcher = threading.Thread(target=self._dispatch, name="transcription-queue", daemon=True)
                 self._dispatcher.start()
 
-    def _enqueue_correction(self, record, model):
+    def _enqueue_correction(self, record, model, *, automatic=False):
         record["correction_model"] = model
         record["correction_status"] = "queued"
         record["correction_message"] = "En cola"
@@ -461,7 +459,8 @@ class TranscriptionService:
         record["correction_started_at"] = record["correction_finished_at"] = None
         self._log_correction(record, f"Corrección en cola con el modelo {model}.")
         record["correction_cancel"].clear()
-        self._correction_pending.append(record["id"])
+        queue = self._automatic_pending if automatic else self._correction_pending
+        queue.append(record["id"])
 
     def _log_correction(self, record, message, level=logging.INFO):
         with self._lock:
@@ -475,25 +474,33 @@ class TranscriptionService:
             if record["correction_status"] not in {"queued", "running"}:
                 raise ValueError("No hay una corrección en curso.")
             record["correction_cancel"].set()
-            record["correction_status"] = "cancelled" if record["correction_status"] == "queued" else "cancelling"
-            record["correction_message"] = "Cancelada" if record["correction_status"] == "cancelled" else "Cancelando"
+            if record["correction_status"] == "queued":
+                queue = self._correction_pending if job_id in self._correction_pending else self._automatic_pending
+                queue.remove(job_id)
+                record["correction_status"], record["correction_message"] = "cancelled", "Cancelada"
+            else:
+                record["correction_status"], record["correction_message"] = "cancelling", "Cancelando"
             record["correction_message_is_detail"] = False
             self._log_correction(record, "Cancelación solicitada; se aplicará en el siguiente punto de control.")
 
+    def _release_models(self):
+        self._models.release()
+
     def _dispatch(self):
+        correcting = False
         while True:
             with self._lock:
                 while self._pending and self._jobs[self._pending[0]]["status"] != "queued":
                     self._pending.popleft()
-                while self._correction_pending and self._jobs[self._correction_pending[0]]["correction_status"] != "queued":
-                    self._correction_pending.popleft()
-                if self._stopping or not ((self._queue_started and self._pending) or self._correction_pending):
-                    self._models.release()
+                # Manual requests go first. Keep Whisper loaded across the transcription batch.
+                queue = self._correction_pending or (self._queue_started and self._pending) or self._automatic_pending
+                if self._stopping or not queue:
+                    self._release_models()
                     self._queue_started = False
                     self._dispatcher = None
                     return
-                correction = bool(self._correction_pending)
-                job_id = self._correction_pending.popleft() if correction else self._pending.popleft()
+                correction = queue is not self._pending
+                job_id = queue.popleft()
                 record = self._jobs[job_id]
                 if correction:
                     record["correction_status"] = "running"
@@ -504,13 +511,15 @@ class TranscriptionService:
                     record["message_is_detail"] = False
                 self._active_id = job_id
             try:
+                if correction != correcting:
+                    self._release_models()
+                    correcting = correction
                 if correction:
-                    self._models.release()
                     self._run_correction(record)
                 else:
                     self._run_record(record)
             except Exception as exc:
-                self._models.release()
+                self._release_models()
                 logger.exception("Error al procesar trabajo web %s", job_id)
                 with self._lock:
                     if correction:
@@ -528,14 +537,17 @@ class TranscriptionService:
                         record["message"] = "Error"
                         record["message_is_detail"] = False
             finally:
+                if not correction:
+                    try:
+                        self._remove_staging(record["staging"])
+                    except OSError:
+                        logger.exception("No se pudo limpiar la carga temporal del trabajo %s", job_id)
                 with self._lock:
                     if correction:
                         record["correction_finished_at"] = time.monotonic()
                     self._active_id = None
                     self._worker = None
                     record["worker"] = None
-                if not correction:
-                    self._remove_staging(record["staging"])
 
     def _run_correction(self, record):
         name = record["correction_model"]
@@ -643,9 +655,9 @@ class TranscriptionService:
                     record["message"] = "Error"
                 record["message_is_detail"] = False
             if record["status"] in {"error", "cancelled"}:
-                self._models.release()
+                self._release_models()
             elif not self._stopping and settings["auto_correct"] and record["output"] and record["output"].suffix.lower() in {".txt", ".docx", ".odt"}:
-                self._enqueue_correction(record, settings["correction_model"])
+                self._enqueue_correction(record, settings["correction_model"], automatic=True)
 
     def _consume_events(self, record):
         while True:
@@ -731,9 +743,9 @@ class TranscriptionService:
         with self._lock:
             record = self._require_job(job_id)
             if record["status"] == "queued":
+                self._remove_staging(record["staging"])
                 record["status"], record["message"] = "cancelled", "Cancelado"
                 record["message_is_detail"] = False
-                staging = record["staging"]
             elif record["status"] in {"running", "paused"}:
                 record["cancel_requested"] = True
                 record["status"], record["message"] = "cancelling", "Cancelando"
@@ -743,7 +755,38 @@ class TranscriptionService:
                 return
             else:
                 raise ValueError("El trabajo ya ha terminado.")
-        self._remove_staging(staging)
+
+    def _removal_scope(self, record):
+        if record["id"] == self._active_id or record["correction_status"] in {"queued", "running", "cancelling"}:
+            return None
+        if record["status"] == "queued":
+            return "pending"
+        if record["status"] in {"done", "error", "cancelled"}:
+            return "finished"
+        return None
+
+    def remove_job(self, job_id):
+        with self._lock:
+            record = self._require_job(job_id)
+            if not self._removal_scope(record):
+                raise ValueError("No se puede quitar un trabajo en curso.")
+            self._remove_jobs([job_id])
+
+    def _remove_jobs(self, ids):
+        try:
+            for jid in ids:
+                self._remove_staging(self._jobs[jid]["staging"])
+                del self._jobs[jid]
+        finally:
+            self._pending = deque(jid for jid in self._pending if jid in self._jobs)
+
+    def clear_queue(self, scope):
+        if scope not in ("finished", "pending"):
+            raise ValueError("Ámbito de limpieza no válido.")
+        with self._lock:
+            ids = [jid for jid, job in self._jobs.items() if self._removal_scope(job) == scope]
+            self._remove_jobs(ids)
+            return len(ids)
 
     def _require_job(self, job_id):
         try:
@@ -767,6 +810,7 @@ class TranscriptionService:
             for record in self._jobs.values():
                 jobs.append({
                     "id": record["id"], "name": record["name"],
+                    "removal_scope": self._removal_scope(record),
                     "status": record["status"], "progress": record["progress"],
                     "message": record["message"], "eta": record["eta"],
                     "message_is_detail": record.get("message_is_detail", True),
@@ -809,7 +853,7 @@ class TranscriptionService:
         if staging.parent == self.upload_dir and staging.name and staging.exists():
             shutil.rmtree(staging)
 
-    def close(self):
+    def close(self, timeout=5):
         with self._lock:
             self._stopping = True
             for record in self._jobs.values():
@@ -828,16 +872,22 @@ class TranscriptionService:
                     record["message_is_detail"] = False
                 self._worker.cancel()
             dispatcher = self._dispatcher
-        if dispatcher and dispatcher.is_alive() and dispatcher is not threading.current_thread():
-            dispatcher.join()
-        self._models.release()
-        with self._lock:
-            staging_paths = [record["staging"] for record in self._jobs.values()]
+            download = getattr(self, "_download_thread", None)
+            staging_paths = [record["staging"] for record in self._jobs.values() if record["id"] != self._active_id]
+        deadline = time.monotonic() + timeout
+        for thread in (dispatcher, download):
+            if thread and thread.is_alive() and thread is not threading.current_thread():
+                thread.join(max(0, deadline - time.monotonic()))
+                if thread.is_alive():
+                    logger.warning("Se agotó el plazo de cierre de %s.", thread.name)
+        # A dispatcher inside native inference still owns its model and staging.
+        if not dispatcher or not dispatcher.is_alive():
+            self._release_models()
         for staging in staging_paths:
             self._remove_staging(staging)
 
 
-def create_local_server(service, host=HOST, port=0, token=None, web_root=None, lease_registry=None):
+def create_local_server(service, host=HOST, port=0, token=None, web_root=None, lifecycle=None):
     if host != HOST:
         raise ValueError("El servicio solo puede enlazarse a 127.0.0.1.")
     token = token or uuid.uuid4().hex
@@ -848,6 +898,7 @@ def create_local_server(service, host=HOST, port=0, token=None, web_root=None, l
     class Handler(BaseHTTPRequestHandler):
         server_version = "TranscriptorIA/1.0"
         protocol_version = "HTTP/1.1"
+        timeout = 30
 
         def log_message(self, fmt, *args):
             logger.debug("Web: " + fmt, *args)
@@ -855,13 +906,14 @@ def create_local_server(service, host=HOST, port=0, token=None, web_root=None, l
         def _host_ok(self):
             return self.headers.get("Host", "").lower() == f"{host}:{self.server.server_port}".lower()
 
-        def _authorized(self, mutation=False):
+        def _authorized(self, mutation=False, beacon_token=None):
             if not self._host_ok():
                 self._json(403, {"error": "Host no permitido."})
                 return False
             if mutation:
                 expected_origin = f"http://{host}:{self.server.server_port}"
-                if self.headers.get("Origin") != expected_origin or self.headers.get("X-Transcriptor-Token") != token:
+                provided = self.headers.get("X-Transcriptor-Token", beacon_token)
+                if self.headers.get("Origin") != expected_origin or provided != token:
                     self._json(403, {"error": "Solicitud no autorizada."})
                     return False
             return True
@@ -896,14 +948,15 @@ def create_local_server(service, host=HOST, port=0, token=None, web_root=None, l
             elif path == "/api/state":
                 if not self._authorized():
                     return
-                self._json(200, service.state())
+                self._json(200, {**service.state(), "lifecycle": service.lifecycle_state(self.server.lifecycle)})
             elif re.fullmatch(r"/api/jobs/[a-f0-9-]+/(output|corrected-output)", path):
                 if not self._authorized():
                     return
                 match = re.fullmatch(r"/api/jobs/([a-f0-9-]+)/(output|corrected-output)", path)
                 job_id, output_type = match.groups()
                 try:
-                    self._send_output(job_id, output_type == "corrected-output")
+                    with service.transfer():
+                        self._send_output(job_id, output_type == "corrected-output")
                 except KeyError as exc:
                     self._json(404, {"error": str(exc)})
                 except (ValueError, OSError) as exc:
@@ -954,19 +1007,44 @@ def create_local_server(service, host=HOST, port=0, token=None, web_root=None, l
             with path.open("rb") as source:
                 shutil.copyfileobj(source, self.wfile, CHUNK_SIZE)
 
-        def do_POST(self):
+        def do_DELETE(self):
             if not self._authorized(mutation=True):
                 return
+            match = re.fullmatch(r"/api/jobs/([a-f0-9-]+)", urlparse(self.path).path)
+            if not match:
+                self._json(404, {"error": "Ruta no encontrada."})
+                return
+            try:
+                service.remove_job(match.group(1))
+                self._json(200, {"removed": True})
+            except KeyError as exc:
+                self._json(404, {"error": str(exc)})
+            except (ValueError, OSError) as exc:
+                self._json(400, {"error": str(exc)})
+
+        def do_POST(self):
             path = urlparse(self.path).path
             try:
+                if path == "/api/lifecycle/leave":
+                    # Only pagehide beacons may carry the token in the JSON body.
+                    body = self._body_json()
+                    if self._authorized(mutation=True, beacon_token=body.get("token")):
+                        self.server.lifecycle.leave(body.get("client_id"))
+                        self._json(200, {"left": True})
+                    return
+                if not self._authorized(mutation=True):
+                    return
                 if path == "/api/files":
                     length = int(self.headers.get("Content-Length", "0"))
                     if length <= 0:
                         raise ValueError("El archivo está vacío.")
                     filename = self.headers.get("X-Filename", "")
                     relative_path = self.headers.get("X-Relative-Path")
-                    job_id = service.add_stream(filename, self.rfile, length, relative_path)
+                    with service.transfer():
+                        job_id = service.add_stream(filename, self.rfile, length, relative_path)
                     self._json(201, {"id": job_id})
+                elif path == "/api/queue/clear":
+                    self._json(200, {"removed": service.clear_queue(self._body_json().get("scope"))})
                 elif path == "/api/start":
                     service.start_queue()
                     self._json(202, {"started": True})
@@ -980,16 +1058,19 @@ def create_local_server(service, host=HOST, port=0, token=None, web_root=None, l
                     self._json(200, {"removed": True})
                 elif path == "/api/lifecycle/heartbeat":
                     body = self._body_json()
-                    self.server.client_leases.heartbeat(body.get("client_id"))
+                    self.server.lifecycle.heartbeat(
+                        body.get("client_id"), body.get("active", False), body.get("keep_open", False),
+                    )
                     self._json(200, {"alive": True})
                 elif path == "/api/shutdown":
-                    self._json(202, {"shutting_down": True})
-                    threading.Thread(
-                        target=self.server.shutdown,
-                        name="transcriptor-server-shutdown",
-                        daemon=True,
-                    ).start()
-                    return
+                    body = self._body_json() if int(self.headers.get("Content-Length", "0")) else {}
+                    immediate = service.request_shutdown(self.server.lifecycle, body.get("mode", "cancel"))
+                    logger.info("Cierre manual solicitado: %s.", "inmediato" if immediate else "al terminar la cola")
+                    try:
+                        self._json(202, {"shutting_down": immediate})
+                    finally:
+                        if immediate:
+                            self.server.shutdown()
                 else:
                     match = re.fullmatch(r"/api/jobs/([a-f0-9-]+)/(pause|resume|cancel|correct|cancel_correction)", path)
                     if not match:
@@ -1015,20 +1096,21 @@ def create_local_server(service, host=HOST, port=0, token=None, web_root=None, l
                 self._json(400, {"error": str(exc)})
 
     server = ThreadingHTTPServer((host, port), Handler)
-    server.daemon_threads = False
-    server.block_on_close = True
+    server.daemon_threads = True
+    server.block_on_close = False
     server.transcriptor_token = token
-    server.client_leases = lease_registry or ClientLeaseRegistry()
+    server.lifecycle = lifecycle or LifecycleManager()
     return server
 
 
-def _monitor_client_leases(server, server_thread, interval):
+def _monitor_lifecycle(service, server, server_thread, interval):
     while server_thread.is_alive():
         time.sleep(interval)
         if not server_thread.is_alive():
             return
-        if server.client_leases.should_shutdown():
-            logger.info("No quedan pestañas activas; cerrando el servicio local.")
+        state = service.lifecycle_state(server.lifecycle, check_shutdown=True)
+        if state["phase"] == "closing":
+            logger.info("Cerrando el servidor local. Motivo: %s.", state["reason"])
             server.shutdown()
             return
 
@@ -1040,7 +1122,7 @@ def start_local_server(
     open_browser=True,
     readiness_timeout=10,
     web_root=None,
-    lease_registry=None,
+    lifecycle=None,
     monitor_interval=CLIENT_MONITOR_INTERVAL_SECONDS,
 ):
     import urllib.request
@@ -1051,7 +1133,7 @@ def start_local_server(
         host,
         port,
         web_root=web_root,
-        lease_registry=lease_registry,
+        lifecycle=lifecycle,
     )
     url = f"http://{host}:{server.server_port}/"
     thread = threading.Thread(target=server.serve_forever, name="transcriptor-web-server", daemon=True)
@@ -1069,8 +1151,8 @@ def start_local_server(
         server.server_close()
         raise RuntimeError("El servidor local no estuvo listo a tiempo.")
     monitor_thread = threading.Thread(
-        target=_monitor_client_leases,
-        args=(server, thread, monitor_interval),
+        target=_monitor_lifecycle,
+        args=(service, server, thread, monitor_interval),
         name="transcriptor-client-lifecycle",
         daemon=True,
     )

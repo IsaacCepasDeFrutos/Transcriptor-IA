@@ -5,6 +5,17 @@ import os
 from pathlib import Path
 import shutil
 import sys
+import threading
+
+
+SHUTDOWN_TIMEOUT_SECONDS = 8
+
+
+def _force_exit():
+    logging.getLogger(__name__).critical(
+        "Cierre bloqueado durante %s segundos; se fuerza la salida del proceso.", SHUTDOWN_TIMEOUT_SECONDS,
+    )
+    os._exit(1)
 
 
 def _get_runtime_data_dir():
@@ -110,11 +121,21 @@ def main(argv=None):
     except KeyboardInterrupt:
         logger.info("Cerrando Transcriptor IA...")
     finally:
+        # Keep the guard alive through interpreter shutdown (native worker threads).
+        watchdog = threading.Timer(SHUTDOWN_TIMEOUT_SECONDS, _force_exit)
+        watchdog.daemon = True
+        watchdog.start()
+        logger.info("Iniciando cierre del servidor HTTP.")
         if server:
             if server_thread and server_thread.is_alive():
                 server.shutdown()
+            logger.info("Bucle HTTP detenido; cerrando conexiones.")
             server.server_close()
+        logger.info("Servidor cerrado; deteniendo trabajos y liberando recursos.")
         service.close()
+        logger.info("Cierre de Transcriptor IA finalizado.")
+        if __name__ != "__main__":
+            watchdog.cancel()
     return 0
 
 

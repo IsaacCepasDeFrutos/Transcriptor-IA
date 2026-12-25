@@ -1,4 +1,21 @@
-<div class="page">
+<dialog #confirmation role="dialog" aria-modal="true" aria-labelledby="dialog-title" aria-describedby="dialog-message"
+  class="card confirmation" (cancel)="$event.preventDefault(); choose('back')" (keydown)="trapTab($event)">
+  <h2 id="dialog-title">{{ dialogTitle }}</h2>
+  <p id="dialog-message">{{ dialogMessage }}</p>
+  <p *ngIf="state.lifecycle.phase === 'countdown'" role="timer">{{ t('app.countdown', { seconds: state.lifecycle.remaining_seconds ?? 0 }) }}</p>
+  <div class="actions">
+    <button type="button" autofocus class="secondary" (click)="choose('back')">
+      {{ t(state.lifecycle.phase === 'countdown' ? 'app.keep_open' : 'action.back') }}
+    </button>
+    <button type="button" *ngIf="allowWait" (click)="choose('wait')">{{ t('app.wait') }}</button>
+    <button type="button" class="danger" (click)="choose('confirm')">{{ allowWait ? t('app.cancel_close') : dialogTitle }}</button>
+  </div>
+</dialog>
+<section class="closed" *ngIf="closed" role="status">
+  <h1>{{ t('app.closed') }}</h1>
+  <p>{{ t('app.closed_hint') }}</p>
+</section>
+<div class="page" *ngIf="!closed" (window:pagehide)="onPageHide()" (window:pageshow)="onPageShow($event)">
   <aside class="sidebar" [attr.aria-label]="t('nav.main')">
     <a class="brand" href="#transcribir">
       <span class="brand-icon" aria-hidden="true">
@@ -46,6 +63,14 @@
         <button class="close-button" type="button" [disabled]="shuttingDown" (click)="closeApplication()">{{ t('app.close') }}</button>
       </div>
     </header>
+
+    <div class="card shutdown-warning" *ngIf="state.lifecycle.phase === 'countdown' || state.lifecycle.phase === 'pending'">
+      <div role="status">
+        <strong>{{ t(state.lifecycle.reason === 'idle' ? 'app.idle' : 'app.close') }}</strong>
+        <div>{{ state.lifecycle.phase === 'pending' ? t('app.pending') : t('app.countdown', { seconds: state.lifecycle.remaining_seconds ?? 0 }) }}</div>
+      </div>
+      <button type="button" (click)="keepOpen()">{{ t('app.keep_open') }}</button>
+    </div>
 
     <main id="transcribir">
       <div class="intro">
@@ -126,7 +151,7 @@
       </div>
       <div class="actions">
         <button type="button" [disabled]="uploading || shuttingDown" (click)="addFiles()">{{ t('queue.add') }}</button>
-        <button type="button" [disabled]="!hasQueuedJobs || shuttingDown" (click)="startQueue()">{{ t('queue.start') }}</button>
+        <button type="button" [disabled]="!hasQueuedJobs || shuttingDown || invalidIdleTime" (click)="startQueue()">{{ t('queue.start') }}</button>
         <button
           type="button"
           class="secondary"
@@ -136,7 +161,7 @@
         <button
           type="button"
           class="danger"
-          [disabled]="!activeJob || !['running', 'paused', 'cancelling'].includes(activeJob.status) || shuttingDown"
+          [disabled]="!activeJob || !['running', 'paused'].includes(activeJob.status) || shuttingDown"
           (click)="activeJob && jobAction(activeJob, 'cancel')"
         >{{ t('action.cancel') }}</button>
         <span class="muted">{{ t('queue.active_count', { count: queuedCount }) }}</span>
@@ -154,6 +179,12 @@
           <p class="muted">{{ t('queue.count', { count: state.jobs.length }) }}</p>
         </div>
         <span class="queue-label">{{ t('queue.sequential') }}</span>
+      </div>
+      <div class="actions">
+        <button type="button" class="secondary" [disabled]="!hasFinishedJobs || shuttingDown"
+          (click)="clearQueue('finished')">{{ t('queue.clear_finished') }}</button>
+        <button type="button" class="danger" [disabled]="!hasQueuedJobs || shuttingDown"
+          (click)="clearQueue('pending')">{{ t('queue.clear_pending') }}</button>
       </div>
       <p *ngIf="!state.jobs.length" class="empty-queue">{{ t('queue.empty') }}</p>
       <article *ngFor="let job of state.jobs; trackBy: trackJob" class="job">
@@ -196,14 +227,15 @@
         <div class="actions job-actions">
           <button *ngIf="job.status === 'running'" type="button" class="secondary" (click)="jobAction(job, 'pause')">{{ t('action.pause') }}</button>
           <button *ngIf="job.status === 'paused'" type="button" class="secondary" (click)="jobAction(job, 'resume')">{{ t('action.resume') }}</button>
-          <button *ngIf="isActive(job)" type="button" class="danger" (click)="jobAction(job, 'cancel')">
-            {{ t(job.status === 'queued' ? 'action.remove' : 'action.cancel') }}
+          <button *ngIf="job.removal_scope" type="button" class="secondary" (click)="removeJob(job)">{{ t('action.remove') }}</button>
+          <button *ngIf="['running', 'paused'].includes(job.status)" type="button" class="danger" (click)="jobAction(job, 'cancel')">
+            {{ t('action.cancel') }}
           </button>
           <a *ngIf="job.output_name" class="button" [href]="'/api/jobs/' + job.id + '/output'" [download]="job.output_name">
             {{ t('action.download') }} {{ job.output_name }}
           </a>
           <button *ngIf="canCorrect(job)" type="button" class="secondary"
-            [disabled]="!state.correction_models[settings.correction_model]?.installed || shuttingDown"
+            [disabled]="!state.correction_models[settings.correction_model]?.installed || shuttingDown || invalidIdleTime"
             (click)="jobAction(job, 'correct')">{{ t('correction.format') }}</button>
           <button *ngIf="['queued', 'running'].includes(job.correction_status)" type="button" class="danger" (click)="jobAction(job, 'cancel_correction')">{{ t('correction.cancel') }}</button>
           <a *ngIf="job.corrected_output_name" class="button" [href]="'/api/jobs/' + job.id + '/corrected-output'" [download]="job.corrected_output_name">
@@ -384,9 +416,20 @@
             </details>
           </div>
         </div>
+        <div class="setting">
+          <label class="checkbox checkbox-setting" for="idle-enabled">
+            <input id="idle-enabled" type="checkbox" [(ngModel)]="settings.idle_enabled" (ngModelChange)="restoreIdleTime()">
+            {{ t('settings.idle_enabled') }}
+          </label>
+          <label for="idle-minutes">{{ t('settings.idle_minutes') }}</label>
+          <input id="idle-minutes" type="number" min="1" max="1440" step="1" required
+            [disabled]="!settings.idle_enabled" [(ngModel)]="settings.idle_minutes">
+          <span *ngIf="invalidIdleTime" class="error" role="alert">{{ t('settings.idle_invalid') }}</span>
+          <p class="muted">{{ t('settings.idle_help') }}</p>
+        </div>
       </div>
       <div class="actions">
-        <button class="secondary" type="button" [disabled]="savingSettings" (click)="saveSettings()">{{ t('settings.save') }}</button>
+        <button class="secondary" type="button" [disabled]="savingSettings || invalidIdleTime" (click)="saveSettings()">{{ t('settings.save') }}</button>
         <span class="muted" role="status">{{ t(settingsStatus) }}</span>
       </div>
     </section>
