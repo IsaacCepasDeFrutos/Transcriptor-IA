@@ -70,32 +70,25 @@ def get_temp_dir():
     logger.info(f"[get_temp_dir] Directorio temporal: {temp_dir}")
     return temp_dir
 
-def _auto_device():
-    if torch.cuda.is_available():
-        try:
-            gpu_name = torch.cuda.get_device_name(0)
-            # Verificar compatibilidad real: intentar una operación en la GPU.
-            # is_available() devuelve True incluso con GPUs incompatibles con la build
-            # de PyTorch instalada (p.ej. Blackwell sm_120 con PyTorch < 2.7).
-            import warnings
-            with warnings.catch_warnings():
-                warnings.simplefilter("error")  # convertir UserWarning en excepción
-                _test = torch.zeros(1, device="cuda")
-                _ = _test + 1
-                del _test
-            logger.info(f"[CONFIG] CUDA compatible: {gpu_name} → usando GPU")
-            return "cuda"
-        except Exception as e:
-            try:
-                gpu_name = torch.cuda.get_device_name(0)
-            except Exception:
-                gpu_name = "desconocida"
-            logger.warning(f"[CONFIG] GPU detectada ({gpu_name}) pero NO es compatible con el PyTorch instalado.")
-            logger.warning(f"[CONFIG] Detalle: {e}")
-            logger.warning(f"[CONFIG] → Usando CPU. Para usar la GPU actualiza PyTorch a una versión que soporte tu GPU.")
-            return "cpu"
-    logger.info("[CONFIG] CUDA no disponible → usando CPU")
-    return "cpu"
+DEVICE_INFO = None
+
+
+def _auto_device(preference="auto"):
+    """Devuelve "cuda", "cuda:N", "mps" o "cpu" tras probar el acelerador de verdad.
+
+    La selección vive en transcribe.device; el detalle (nombre, memoria, motivo y
+    avisos) queda en DEVICE_INFO para la interfaz y el diagnóstico.
+    """
+    global DEVICE_INFO
+    from transcribe.device import select_device
+
+    DEVICE_INFO = select_device(preference)
+    for warning in DEVICE_INFO.warnings:
+        logger.warning(f"[CONFIG] {warning}")
+    logger.info(
+        f"[CONFIG] Dispositivo: {DEVICE_INFO.torch_device} ({DEVICE_INFO.name}). {DEVICE_INFO.reason}"
+    )
+    return DEVICE_INFO.torch_device
 
 def discover_ffmpeg_binaries():
     """Encuentra rutas de ffmpeg/ffprobe (locales o en PATH) según el SO."""
@@ -168,9 +161,9 @@ def configure_whisper_cache():
 configure_ffmpeg()
 configure_whisper_cache()
 
-WHISPER_DEVICE = os.getenv("WHISPER_DEVICE", "auto")
-if WHISPER_DEVICE == "auto":
-    WHISPER_DEVICE = _auto_device()
+# auto/gpu prueban CUDA y MPS; cuda o mps (de .env antiguos) también se verifican
+# y vuelven a CPU con un aviso si fallan; cpu fuerza la CPU sin probar nada.
+WHISPER_DEVICE = _auto_device(os.getenv("WHISPER_DEVICE", "auto"))
 
 WHISPER_MODEL = os.getenv("WHISPER_MODEL", "small")
 

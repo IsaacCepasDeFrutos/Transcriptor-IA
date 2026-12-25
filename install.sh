@@ -45,8 +45,8 @@ for arg in "$@"; do
             echo "  --clean         Limpia build/ y dist/ antes de compilar"
             echo ""
             echo "Hardware soportado:"
-            echo "  Linux  : GPU NVIDIA (cu128/cu124/cu121) o CPU"
-            echo "  macOS  : Apple Silicon MPS (M1/M2/M3/M4), Mac Intel CPU"
+            echo "  Linux  : GPU NVIDIA (PyTorch cu132/cu130/cu128/cu126 segun GPU y driver) o CPU"
+            echo "  macOS  : Apple Silicon MPS (macOS 15+), Mac Intel CPU"
             exit 0 ;;
     esac
 done
@@ -283,6 +283,54 @@ GPU_COMPUTE_CAP=""
 GPU_DRIVER_VERSION=""
 GPU_MAX_CUDA_VERSION=""
 
+trim() {
+    local value="$1"
+    value="${value#"${value%%[![:space:]]*}"}"
+    printf '%s' "${value%"${value##*[![:space:]]}"}"
+}
+
+# Version CUDA maxima del driver en la salida de nvidia-smi o nvidia-smi -q.
+# Cabecera clasica: "CUDA Version: 12.4"; drivers recientes: "CUDA UMD Version: 13.5".
+nvidia_cuda_version_from_text() {
+    local pattern='CUDA (UMD )?Version[[:space:]]*:[[:space:]]*([0-9]+\.[0-9]+)'
+    if [[ "$1" =~ $pattern ]]; then
+        printf '%s' "${BASH_REMATCH[2]}"
+    fi
+}
+
+# Version del driver: "Driver Version: 550.54.14" o, en drivers recientes, "KMD Version: 620.73.04".
+nvidia_driver_version_from_text() {
+    local pattern='(Driver|KMD) Version[[:space:]]*:[[:space:]]*([0-9]+(\.[0-9]+)*)'
+    if [[ "$1" =~ $pattern ]]; then
+        printf '%s' "${BASH_REMATCH[2]}"
+    fi
+}
+
+# Respaldo cuando nvidia-smi no muestra la version CUDA: rama del driver -> CUDA
+# maxima, segun las notas de version del CUDA Toolkit de NVIDIA (tablas de drivers).
+cuda_version_for_driver() {
+    local major
+    [[ "$1" =~ ^([0-9]+) ]] || return 0
+    major="${BASH_REMATCH[1]}"
+    if   (( major >= 620 )); then printf '13.5'
+    elif (( major >= 615 )); then printf '13.4'
+    elif (( major >= 610 )); then printf '13.3'
+    elif (( major >= 595 )); then printf '13.2'
+    elif (( major >= 590 )); then printf '13.1'
+    elif (( major >= 580 )); then printf '13.0'
+    elif (( major >= 575 )); then printf '12.9'
+    elif (( major >= 570 )); then printf '12.8'
+    elif (( major >= 560 )); then printf '12.6'
+    elif (( major >= 555 )); then printf '12.5'
+    elif (( major >= 550 )); then printf '12.4'
+    elif (( major >= 545 )); then printf '12.3'
+    elif (( major >= 535 )); then printf '12.2'
+    elif (( major >= 530 )); then printf '12.1'
+    elif (( major >= 525 )); then printf '12.0'
+    elif (( major >= 520 )); then printf '11.8'
+    fi
+}
+
 get_nvidia_gpu_info() {
     section "DETECTANDO HARDWARE"
     log INFO "Buscando GPUs NVIDIA..."
@@ -292,39 +340,67 @@ get_nvidia_gpu_info() {
         return 0
     fi
 
-    # Obtener nombre, VRAM y compute capability
+    # Nombre, VRAM, compute capability y driver (los drivers antiguos no conocen compute_cap)
+    local fields="name,memory.total,compute_cap,driver_version"
     local gpu_csv
-    gpu_csv="$(nvidia-smi --query-gpu=name,memory.total,compute_cap \
-               --format=csv,noheader,nounits 2>/dev/null || true)"
+    if ! gpu_csv="$(nvidia-smi --query-gpu="$fields" --format=csv,noheader,nounits 2>&1)"; then
+        fields="name,memory.total,driver_version"
+        if ! gpu_csv="$(nvidia-smi --query-gpu="$fields" --format=csv,noheader,nounits 2>&1)"; then
+            log WARN "nvidia-smi esta instalado pero falla: $(head -n 1 <<< "$gpu_csv")"
+            log WARN "Si tienes una GPU NVIDIA, instala o actualiza su driver y reinicia; mientras tanto se usara la CPU."
+            return 0
+        fi
+    fi
 
-    if [[ -z "$gpu_csv" ]]; then
+    if [[ -z "${gpu_csv//[[:space:]]/}" ]]; then
         log INFO "No se detectaron GPUs NVIDIA"
         return 0
     fi
 
-    while IFS=, read -r name vram cap; do
-        name="$(echo "$name" | xargs)"
-        vram="$(echo "$vram" | xargs)"
-        cap="$(echo  "$cap"  | xargs)"
-        log SUCCESS "GPU detectada: $name (${vram} MB VRAM, compute $cap)"
-        if [[ "$vram" -gt "$GPU_VRAM_MB" ]]; then
+    local name vram third fourth cap driver
+    while IFS=, read -r name vram third fourth; do
+        name="$(trim "$name")"
+        vram="$(trim "$vram")"
+        if [[ "$fields" == *compute_cap* ]]; then
+            cap="$(trim "$third")"; driver="$(trim "$fourth")"
+        else
+            cap=""; driver="$(trim "$third")"
+        fi
+        [[ "$vram" =~ ^[0-9]+$ ]] || vram=0
+        [[ "$cap" =~ ^[0-9]+\.[0-9]+$ ]] || cap=""
+        [[ -n "$name" ]] || continue
+        log SUCCESS "GPU detectada: $name (${vram} MB VRAM, compute ${cap:-desconocida})"
+        if [[ "$GPU_HAS" != true || "$vram" -gt "$GPU_VRAM_MB" ]]; then
             GPU_HAS=true
             GPU_NAME="$name"
             GPU_VRAM_MB="$vram"
             GPU_COMPUTE_CAP="$cap"
+            GPU_DRIVER_VERSION="$driver"
         fi
     done <<< "$gpu_csv"
 
-    # Driver y CUDA max soportada por el driver
-    local smi_header
-    smi_header="$(nvidia-smi 2>/dev/null | head -5 || true)"
-    if [[ "$smi_header" =~ Driver\ Version:\ +([0-9.]+) ]]; then
-        GPU_DRIVER_VERSION="${BASH_REMATCH[1]}"
-        log INFO "Driver NVIDIA     : $GPU_DRIVER_VERSION"
+    # Version CUDA maxima soportada por el driver: cabecera, nvidia-smi -q o tabla de drivers
+    local smi_text cuda_source="cabecera de nvidia-smi"
+    smi_text="$(nvidia-smi 2>/dev/null | head -n 6 || true)"
+    GPU_MAX_CUDA_VERSION="$(nvidia_cuda_version_from_text "$smi_text")"
+    if [[ -z "$GPU_DRIVER_VERSION" ]]; then
+        GPU_DRIVER_VERSION="$(nvidia_driver_version_from_text "$smi_text")"
     fi
-    if [[ "$smi_header" =~ CUDA\ Version:\ +([0-9.]+) ]]; then
-        GPU_MAX_CUDA_VERSION="${BASH_REMATCH[1]}"
-        log INFO "CUDA max (driver) : $GPU_MAX_CUDA_VERSION"
+    if [[ -z "$GPU_MAX_CUDA_VERSION" ]]; then
+        cuda_source="nvidia-smi -q"
+        smi_text="$(nvidia-smi -q 2>/dev/null | head -n 20 || true)"
+        GPU_MAX_CUDA_VERSION="$(nvidia_cuda_version_from_text "$smi_text")"
+    fi
+    if [[ -z "$GPU_MAX_CUDA_VERSION" && -n "$GPU_DRIVER_VERSION" ]]; then
+        cuda_source="tabla de drivers de NVIDIA"
+        GPU_MAX_CUDA_VERSION="$(cuda_version_for_driver "$GPU_DRIVER_VERSION")"
+    fi
+
+    [[ -n "$GPU_DRIVER_VERSION" ]] && log INFO "Driver NVIDIA     : $GPU_DRIVER_VERSION"
+    if [[ -n "$GPU_MAX_CUDA_VERSION" ]]; then
+        log INFO "CUDA max (driver) : $GPU_MAX_CUDA_VERSION (segun $cuda_source)"
+    else
+        log WARN "No se pudo determinar la version CUDA que admite el driver NVIDIA."
     fi
 }
 
@@ -376,56 +452,69 @@ get_cpu_info() {
 # ─────────────────────────────────────────
 # SELECTOR DE WHEEL PYTORCH
 # ─────────────────────────────────────────
-# Devuelve la URL del index-url adecuada en PYTORCH_WHEEL_URL
+# Devuelve la URL del index-url adecuada en PYTORCH_WHEEL_URL ("cpu" si no hay rueda CUDA valida).
+PYTORCH_INDEX_BASE="https://download.pytorch.org/whl"
+PYTORCH_CPU_URL="$PYTORCH_INDEX_BASE/cpu"
 PYTORCH_WHEEL_URL="cpu"
 
+# Matriz oficial de PyTorch (RELEASE.md, "PyTorch CUDA Support Matrix", diciembre de 2026):
+#   cu132: torch 2.15-2.16 (estable), Turing 7.5 a Blackwell 10.0/12.0
+#   cu130: hasta torch 2.14, Turing 7.5 a Blackwell 10.0/12.0
+#   cu128: hasta torch 2.11, Volta 7.0 a Blackwell (CUDA 12.8 es el minimo para Blackwell)
+#   cu126: hasta torch 2.14, Maxwell 5.0 a Hopper 9.0 (sin Blackwell)
+# Nunca se elige una rueda con CUDA mas nueva que la que admite el driver; un driver
+# de CUDA 12.x (R525+) ejecuta cu126 por compatibilidad de version menor.
 get_pytorch_wheel_url() {
     local cap="$1"        # e.g. "12.0"
-    local cuda_ver="$2"   # e.g. "12.8"
+    local cuda_ver="$2"   # e.g. "13.5"
+    local sm_int=0 cuda_int=0 wheel=""
 
-    # Convertir "12.0" -> 1200, "8.6" -> 860
-    local sm_int=0
+    # "12.0" -> 120, "8.6" -> 86; "13.5" -> 135
     if [[ "$cap" =~ ^([0-9]+)\.([0-9]+)$ ]]; then
-        sm_int=$(( BASH_REMATCH[1] * 100 + BASH_REMATCH[2] * 10 ))
+        sm_int=$(( BASH_REMATCH[1] * 10 + BASH_REMATCH[2] ))
     fi
-
-    # Convertir CUDA driver "12.8" -> 128
-    local cuda_driver_int=0
     if [[ "$cuda_ver" =~ ^([0-9]+)\.([0-9]+)$ ]]; then
-        cuda_driver_int=$(( BASH_REMATCH[1] * 10 + BASH_REMATCH[2] ))
-    fi
-
-    # Blackwell (sm_120+) → cu128
-    if [[ $sm_int -ge 1200 ]]; then
-        if [[ $cuda_driver_int -ge 128 ]]; then
-            log SUCCESS "GPU Blackwell (sm_$((sm_int/10))) -> PyTorch cu128"
-            PYTORCH_WHEEL_URL="https://download.pytorch.org/whl/cu128"
-        else
-            log WARN "GPU Blackwell pero driver CUDA $cuda_ver < 12.8 -> CPU"
-            PYTORCH_WHEEL_URL="cpu"
-        fi
-        return
-    fi
-
-    # Ada Lovelace / Hopper (sm_89-sm_90)
-    if [[ $sm_int -ge 890 ]]; then
-        log SUCCESS "GPU Ada/Hopper (sm_$((sm_int/10))) -> PyTorch cu124"
-        PYTORCH_WHEEL_URL="https://download.pytorch.org/whl/cu124"
-        return
-    fi
-
-    # Turing / Ampere (sm_70-sm_86)
-    if [[ $sm_int -ge 700 ]]; then
-        log SUCCESS "GPU Turing/Ampere (sm_$((sm_int/10))) -> PyTorch cu121"
-        PYTORCH_WHEEL_URL="https://download.pytorch.org/whl/cu121"
-        return
-    fi
-
-    # GPU antigua o sin info
-    if [[ $sm_int -gt 0 ]]; then
-        log WARN "GPU antigua (sm_$((sm_int/10))) -> CPU"
+        cuda_int=$(( BASH_REMATCH[1] * 10 + BASH_REMATCH[2] ))
     fi
     PYTORCH_WHEEL_URL="cpu"
+
+    if (( sm_int == 0 )); then
+        log WARN "No se pudo leer la compute capability de la GPU -> CPU"
+        return 0
+    fi
+    if (( sm_int < 50 )); then
+        log WARN "GPU demasiado antigua (sm_$sm_int) para las versiones actuales de PyTorch -> CPU"
+        return 0
+    fi
+    if (( cuda_int == 0 )); then
+        log WARN "Version CUDA del driver NVIDIA desconocida -> CPU. Actualiza el driver NVIDIA y vuelve a ejecutar el instalador."
+        return 0
+    fi
+
+    if (( sm_int >= 75 && cuda_int >= 132 )); then
+        wheel="cu132"
+    elif (( sm_int >= 75 && cuda_int >= 130 )); then
+        wheel="cu130"
+    elif (( sm_int >= 100 )); then
+        if (( cuda_int < 128 )); then
+            log WARN "GPU Blackwell (sm_$sm_int): necesita un driver NVIDIA con CUDA 12.8 o superior (R570+) y el actual admite CUDA $cuda_ver -> CPU"
+            log WARN "Actualiza el driver NVIDIA (recomendado R595 o posterior) y vuelve a ejecutar el instalador."
+            return 0
+        fi
+        wheel="cu128"
+    elif (( cuda_int >= 120 )); then
+        wheel="cu126"
+        if (( cuda_int < 126 )); then
+            log WARN "El driver NVIDIA admite CUDA $cuda_ver: PyTorch cu126 funcionara por compatibilidad de version menor, pero conviene actualizar el driver."
+        fi
+    else
+        log WARN "El driver NVIDIA solo admite CUDA $cuda_ver y PyTorch necesita CUDA 12 (driver R525+) -> CPU"
+        log WARN "Actualiza el driver NVIDIA y vuelve a ejecutar el instalador."
+        return 0
+    fi
+
+    PYTORCH_WHEEL_URL="$PYTORCH_INDEX_BASE/$wheel"
+    log SUCCESS "GPU sm_$sm_int con driver CUDA $cuda_ver -> PyTorch $wheel"
 }
 
 # ─────────────────────────────────────────
@@ -446,6 +535,7 @@ select_optimal_configuration() {
         get_pytorch_wheel_url "$GPU_COMPUTE_CAP" "$GPU_MAX_CUDA_VERSION"
 
         if [[ "$PYTORCH_WHEEL_URL" == "cpu" ]]; then
+            ACCELERATOR_WARNING="no hay una version de PyTorch con CUDA compatible con la GPU '$GPU_NAME' (compute ${GPU_COMPUTE_CAP:-?}) y su driver (CUDA ${GPU_MAX_CUDA_VERSION:-?})"
             log WARN "GPU '$GPU_NAME' NO compatible con PyTorch CUDA disponible -> CPU"
             log WARN "  Compute capability : $GPU_COMPUTE_CAP"
             log WARN "  CUDA driver max    : $GPU_MAX_CUDA_VERSION"
@@ -547,6 +637,48 @@ install_core_dependencies() {
 # ─────────────────────────────────────────
 # PYTORCH
 # ─────────────────────────────────────────
+ACCELERATOR_WARNING=""
+
+use_cpu_configuration() {
+    DEVICE="cpu"
+    if   [[ $CPU_CORES -ge 16 ]]; then WHISPER_MODEL="medium"
+    elif [[ $CPU_CORES -ge 8  ]]; then WHISPER_MODEL="small"
+    else                               WHISPER_MODEL="base"
+    fi
+    log WARN "Configuracion ajustada: Device=cpu, Modelo=$WHISPER_MODEL"
+}
+
+install_cpu_pytorch() {
+    log INFO "Instalando PyTorch [CPU] desde: $PYTORCH_CPU_URL"
+    if ! retry 2 10 "Instalacion de PyTorch CPU" \
+        python -m pip install torch --index-url "$PYTORCH_CPU_URL" --no-cache-dir --quiet; then
+        log ERROR "No se pudo instalar PyTorch"
+        exit 1
+    fi
+}
+
+# Prueba real del acelerador (tensor, operacion y sincronizacion) con
+# transcribe/device.py: la misma comprobacion que hace la aplicacion al arrancar.
+check_accelerator() {
+    local preference="$1" output line
+    if output="$(cd "$SCRIPT_DIR" && python -m transcribe.device --device "$preference" --check 2>&1)"; then
+        log SUCCESS "Dispositivo verificado: ${output#DEVICE_OK:}"
+        return 0
+    fi
+    while IFS= read -r line; do
+        if [[ "$line" == DEVICE_FAIL:* ]]; then
+            ACCELERATOR_WARNING="${line#DEVICE_FAIL:}"
+            log WARN "$ACCELERATOR_WARNING"
+        elif [[ -n "$line" ]]; then
+            log WARN "  Detalle: ${line#AVISO:}"
+        fi
+    done <<< "$output"
+    if [[ -z "$ACCELERATOR_WARNING" ]]; then
+        ACCELERATOR_WARNING="La prueba de $preference fallo sin mas detalles"
+    fi
+    return 1
+}
+
 install_pytorch() {
     section "INSTALANDO PYTORCH ($DEVICE)"
 
@@ -556,129 +688,73 @@ install_pytorch() {
         exit 1
     fi
 
-    # Desinstalar version previa si existe
+    # Desinstalar version previa si existe. torchaudio tampoco lo usa la aplicacion
+    # y no se publica para las ruedas CUDA actuales (cu132), asi que no se reinstala.
     if python -c "import torch" 2>/dev/null; then
         log WARN "PyTorch existente detectado. Eliminando para reinstalacion limpia..."
-        python -m pip uninstall torch torchvision torchaudio -y --quiet 2>/dev/null || true
+        python -m pip uninstall torch torchaudio -y --quiet 2>/dev/null || true
     fi
 
-    # ── macOS: instalacion desde PyPI estandar (soporta Intel + Apple Silicon) ──
     if [[ "$OSTYPE" == "darwin"* ]]; then
-        log INFO "Instalando PyTorch para macOS (wheel universal de PyPI)..."
+        # macOS: PyPI publica la rueda con MPS para Apple Silicon
+        log INFO "Instalando PyTorch para macOS (PyPI)..."
         log INFO "Esta operacion puede tardar varios minutos..."
         retry 2 10 "Instalacion de PyTorch macOS" \
-            python -m pip install torch torchaudio --no-cache-dir --quiet
-
-    # ── Linux: wheel especifico segun GPU ────────────────────────────────────────
+            python -m pip install torch --no-cache-dir --quiet
+    elif [[ "$DEVICE" == "cuda" && "$PYTORCH_WHEEL_URL" != "cpu" ]]; then
+        log INFO "Instalando PyTorch [${PYTORCH_WHEEL_URL##*/}] desde: $PYTORCH_WHEEL_URL"
+        log INFO "Esta operacion puede tardar varios minutos (descarga de varios GB)..."
+        if ! retry 2 10 "Instalacion de PyTorch CUDA" \
+            python -m pip install torch --index-url "$PYTORCH_WHEEL_URL" --no-cache-dir --quiet; then
+            ACCELERATOR_WARNING="No se pudo instalar PyTorch con CUDA desde $PYTORCH_WHEEL_URL (sin conexion o sin rueda para este Python)"
+            log WARN "$ACCELERATOR_WARNING -> CPU"
+            install_cpu_pytorch
+            use_cpu_configuration
+        fi
     else
-        local index_url
-        if [[ "$DEVICE" == "cuda" && "$PYTORCH_WHEEL_URL" != "cpu" ]]; then
-            index_url="$PYTORCH_WHEEL_URL"
-        else
-            index_url="https://download.pytorch.org/whl/cpu"
-        fi
-        local cuda_label
-        if [[ "$index_url" =~ cu([0-9]+)$ ]]; then
-            cuda_label="CUDA ${BASH_REMATCH[1]}"
-        else
-            cuda_label="CPU-only"
-        fi
-        log INFO "Instalando PyTorch [$cuda_label] desde: $index_url"
-        log INFO "Esta operacion puede tardar varios minutos..."
-        retry 2 10 "Instalacion de PyTorch" \
-            python -m pip install torch torchaudio \
-                --index-url "$index_url" \
-                --no-cache-dir --quiet
+        install_cpu_pytorch
     fi
 
     # Verificar importacion basica
     local torch_ver
-    torch_ver="$(python -c 'import torch; print(torch.__version__)' 2>&1)"
-    if [[ $? -ne 0 ]]; then
-        log ERROR "PyTorch no se pudo importar tras la instalacion"
+    if ! torch_ver="$(python -c 'import torch; print(torch.__version__)' 2>&1)"; then
+        log ERROR "PyTorch no se pudo importar tras la instalacion: $torch_ver"
         exit 1
     fi
     log SUCCESS "PyTorch $torch_ver instalado"
 
     # ── Verificacion REAL de MPS (Apple Silicon) ─────────────────────────────────
     if [[ "$DEVICE" == "mps" ]]; then
-        log INFO "Verificando compatibilidad MPS (Metal Performance Shaders)..."
-        local mps_result
-        mps_result="$(python 2>&1 <<'PYEOF'
-import sys, warnings
-warnings.filterwarnings('ignore')
-try:
-    import torch
-    if not torch.backends.mps.is_built():
-        print('MPS_NOT_BUILT')
-        sys.exit(1)
-    if not torch.backends.mps.is_available():
-        print('MPS_NOT_AVAILABLE')
-        sys.exit(1)
-    t = torch.zeros(4, device='mps')
-    r = (t + 1).sum().item()
-    print('MPS_OK')
-except Exception as e:
-    print(f'MPS_FAIL:{e}')
-    sys.exit(2)
-PYEOF
-)"
-        if [[ "$mps_result" == "MPS_OK" ]]; then
-            log SUCCESS "MPS funcional en Apple Silicon"
-        else
-            log WARN "MPS no disponible: $mps_result"
-            log WARN "La aplicacion usara CPU automaticamente."
-            DEVICE="cpu"
-            if   [[ $CPU_CORES -ge 16 ]]; then WHISPER_MODEL="medium"
-            elif [[ $CPU_CORES -ge 8  ]]; then WHISPER_MODEL="small"
-            else                               WHISPER_MODEL="base"
-            fi
-            log WARN "Configuracion ajustada: Device=cpu, Modelo=$WHISPER_MODEL"
+        log INFO "Verificando MPS (Metal Performance Shaders) con una operacion real..."
+        if ! check_accelerator mps; then
+            log WARN "La aplicacion usara la CPU en este Mac."
+            use_cpu_configuration
+        fi
+
+    # ── Verificacion REAL de CUDA (GPU NVIDIA) ───────────────────────────────────
+    elif [[ "$DEVICE" == "cuda" ]]; then
+        log INFO "Verificando CUDA con una operacion real en la GPU..."
+        if ! check_accelerator cuda; then
+            log WARN "La GPU no funciona con PyTorch ${PYTORCH_WHEEL_URL##*/}. Se instala PyTorch para CPU para ahorrar espacio."
+            python -m pip uninstall torch -y --quiet 2>/dev/null || true
+            install_cpu_pytorch
+            log SUCCESS "PyTorch CPU instalado como alternativa"
+            log WARN "Para usar la GPU, actualiza el driver NVIDIA (recomendado R595 o posterior) y vuelve a ejecutar el instalador."
+            use_cpu_configuration
         fi
     fi
+}
 
-    # ── Verificacion REAL de CUDA (Linux GPU NVIDIA) ─────────────────────────────
-    if [[ "$DEVICE" == "cuda" ]]; then
-        log INFO "Verificando compatibilidad REAL de CUDA (prueba de tensor)..."
-        local cuda_result
-        cuda_result="$(python 2>&1 <<'PYEOF'
-import sys, warnings
-warnings.filterwarnings('ignore')
-try:
-    import torch
-    if not torch.cuda.is_available():
-        print('CUDA_NOT_AVAILABLE')
-        sys.exit(1)
-    device_name = torch.cuda.get_device_name(0)
-    t = torch.zeros(4, device='cuda')
-    r = (t + 1).sum().item()
-    print(f'CUDA_OK:{device_name}')
-except Exception as e:
-    print(f'CUDA_FAIL:{e}')
-    sys.exit(2)
-PYEOF
-)"
-        if [[ "$cuda_result" =~ CUDA_OK:(.+) ]]; then
-            log SUCCESS "CUDA funcional en: ${BASH_REMATCH[1]}"
-        elif [[ "$cuda_result" =~ CUDA_FAIL:(.+) ]]; then
-            log WARN "CUDA no compatible con este PyTorch: ${BASH_REMATCH[1]}"
-            log WARN "La aplicacion usara CPU automaticamente."
-            log INFO "Reinstalando PyTorch CPU-only para ahorrar espacio..."
-            python -m pip uninstall torch torchvision torchaudio -y --quiet 2>/dev/null || true
-            retry 2 10 "Instalacion PyTorch CPU fallback" \
-                python -m pip install torch torchaudio \
-                    --index-url "https://download.pytorch.org/whl/cpu" \
-                    --no-cache-dir --quiet
-            log SUCCESS "PyTorch CPU-only instalado como fallback"
-            DEVICE="cpu"
-            if   [[ $CPU_CORES -ge 16 ]]; then WHISPER_MODEL="medium"
-            elif [[ $CPU_CORES -ge 8  ]]; then WHISPER_MODEL="small"
-            else                               WHISPER_MODEL="base"
-            fi
-            log WARN "Configuracion ajustada: Device=cpu, Modelo=$WHISPER_MODEL"
-        else
-            log WARN "CUDA no disponible: $cuda_result"
-        fi
+# Whisper puede fallar en MPS aunque PyTorch funcione: se prueba un Whisper
+# diminuto (sin descargas) en MPS una vez instalado.
+verify_whisper_accelerator() {
+    if [[ "$DEVICE" != "mps" ]]; then
+        return 0
+    fi
+    log INFO "Verificando Whisper en MPS..."
+    if ! check_accelerator mps; then
+        log WARN "Whisper no funciona en MPS con este PyTorch; la aplicacion usara la CPU."
+        use_cpu_configuration
     fi
 }
 
@@ -769,10 +845,18 @@ save_configuration() {
     section "GUARDANDO CONFIGURACION"
     mkdir -p "$CONFIG_DIR"
 
+    # auto: la aplicacion repite la prueba real de CUDA/MPS al arrancar y usa la CPU si
+    # falla; asi un cambio de driver o de PyTorch no queda tapado por un valor fijo.
+    local env_device="auto"
+    if [[ "$FORCE_CPU" == true ]]; then
+        env_device="cpu"
+    fi
+
     cat > "$ENV_FILE" <<ENV
 # Configuracion generada automaticamente por install.sh
 # Fecha: $(date '+%Y-%m-%d %H:%M:%S')
-WHISPER_DEVICE=$DEVICE
+# Dispositivo verificado durante la instalacion: $DEVICE
+WHISPER_DEVICE=$env_device
 WHISPER_MODEL=$WHISPER_MODEL
 ENV
 
@@ -824,21 +908,15 @@ test_installation() {
         log ERROR "Whisper: FALLO"; all_ok=false
     fi
 
-    # Acelerador hardware
-    if [[ "$DEVICE" == "mps" ]]; then
-        local mps_ok; mps_ok="$(python -c 'import torch; print(torch.backends.mps.is_available())' 2>/dev/null || echo 'False')"
-        if [[ "$mps_ok" == "True" ]]; then
-            log SUCCESS "MPS (Apple Silicon): OK"
-        else
-            log WARN "MPS: no disponible (usara CPU)"
-        fi
-    elif [[ "$DEVICE" == "cuda" ]]; then
-        local cuda_ok; cuda_ok="$(python -c 'import torch; print(torch.cuda.is_available())' 2>/dev/null || echo 'False')"
-        if [[ "$cuda_ok" == "True" ]]; then
-            log SUCCESS "CUDA: OK"
-        else
-            log WARN "CUDA: no disponible"
-        fi
+    # Acelerador hardware: la misma comprobacion que hace la aplicacion al arrancar
+    local device_preference="auto" device_report
+    if [[ "$FORCE_CPU" == true ]]; then
+        device_preference="cpu"
+    fi
+    if device_report="$(cd "$SCRIPT_DIR" && python -m transcribe.device --device "$device_preference" --check 2>&1)"; then
+        log SUCCESS "Dispositivo de la aplicacion: ${device_report#DEVICE_OK:}"
+    else
+        log WARN "La aplicacion usara la CPU: $(head -n 1 <<< "${device_report#DEVICE_FAIL:}")"
     fi
 
     # FFmpeg
@@ -888,6 +966,10 @@ show_summary() {
         echo -e "${YELLOW}║  INSTALACION COMPLETADA CON ADVERTENCIAS ║${RESET}"
         echo -e "${YELLOW}║  Revisa install.log para mas detalles    ║${RESET}"
         echo -e "${YELLOW}╚══════════════════════════════════════════╝${RESET}"
+    fi
+    if [[ -n "$ACCELERATOR_WARNING" ]]; then
+        log WARN "GPU sin usar: $ACCELERATOR_WARNING"
+        log WARN "Comprueba el dispositivo cuando quieras con: python -m transcribe.device"
     fi
     log INFO "Log completo en: $LOG_FILE"
 }
@@ -980,7 +1062,7 @@ PYEOF
     fi
 
     local hidden_imports=(
-        whisper torch torchaudio pydub numpy tqdm dotenv docx odf srt ffmpeg
+        whisper torch pydub numpy tqdm dotenv docx odf srt ffmpeg
         numba llvmlite numba.core numba.core.typing numba.core.typing.typeof
     )
     local exclude_modules=(matplotlib pytest IPython jupyter)
@@ -1183,6 +1265,7 @@ main() {
 
     # 8. Whisper
     install_whisper
+    verify_whisper_accelerator
 
     section "INSTALANDO CORRECTOR LOCAL"
     python -m pip install -r "$SCRIPT_DIR/packaging/requirements-correction.txt" --quiet
