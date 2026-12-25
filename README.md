@@ -289,6 +289,67 @@ La selección de carpetas usa la capacidad `webkitdirectory` disponible en naveg
 La selección del modelo es orientativa, no una garantía de que sea óptimo.
 Si falta una herramienta o falla una descarga, el instalador informa del error.
 
+<a id="aceleracion"></a>
+## ⚡ Aceleración: NVIDIA CUDA, Apple MPS o CPU
+
+| Sistema | Acelerador | Requisitos |
+|---|---|---|
+| Windows x64 y Linux x86_64 | GPU NVIDIA (CUDA) | GPU Maxwell (5.0) o posterior y driver con CUDA 12 o superior (R525+). Las RTX 50 (Blackwell) necesitan CUDA 12.8+ (R570+); se recomienda R595+ para PyTorch con CUDA 13.2. |
+| macOS con Apple Silicon | GPU de Apple (MPS) | macOS 15 o posterior, requisito de las versiones actuales de PyTorch. |
+| macOS Intel | CPU | PyTorch ya no publica versiones recientes para Mac Intel (la última es 2.2.2). |
+| Cualquier sistema | CPU | Siempre disponible como alternativa. |
+
+Los instaladores no configuran GPU AMD ni Intel; en esos equipos se usa la CPU.
+
+**Instalación.** `install.sh` e `install.ps1` leen la GPU con `nvidia-smi`
+(capacidad de cómputo y driver). La versión CUDA máxima del driver se toma de la
+cabecera (`CUDA Version: 12.4` en drivers clásicos y `CUDA UMD Version: 13.5`
+junto a `KMD Version` en los recientes), de `nvidia-smi -q` o, como respaldo, de
+la rama del driver según las tablas de NVIDIA. Con eso eligen la rueda de PyTorch
+según la [matriz oficial](https://github.com/pytorch/pytorch/blob/main/RELEASE.md):
+
+| Rueda | PyTorch | GPU | Driver |
+|---|---|---|---|
+| `cu132` | 2.15-2.16 (estable) | Turing (7.5) a Blackwell | CUDA 13.2+ (R595+) |
+| `cu130` | hasta 2.14 | Turing (7.5) a Blackwell | CUDA 13.0-13.1 (R580+) |
+| `cu128` | hasta 2.11 | Blackwell | CUDA 12.8-12.9 (R570+) |
+| `cu126` | hasta 2.14 | Maxwell (5.0) a Hopper; CUDA 13 ya no admite Maxwell, Pascal ni Volta | CUDA 12.x (R525+) |
+
+Nunca se instala una rueda con una versión CUDA mayor que la del driver. Tras
+instalar, se ejecuta una prueba real en la GPU (`python -m transcribe.device
+--check`). Si falla, o si no hay rueda CUDA para ese Python, se instala la rueda
+de CPU y el resumen indica el motivo. `torchaudio` ya no se instala: la
+aplicación no lo usa y no se publica para `cu132`. En macOS se instala PyTorch
+desde PyPI y, después de instalar Whisper, se comprueba también Whisper en MPS.
+
+**Ejecución.** `transcribe/device.py` elige el dispositivo al arrancar a partir de
+`WHISPER_DEVICE`: `auto` (lo que escribe el instalador en `.env`) prueba CUDA y
+luego MPS; `gpu` hace lo mismo, pero avisa si acaba en CPU; `cpu` fuerza la CPU
+(`bash install.sh --cpu --compile` instala igual que `INSTALAR.sh`, pero sin
+GPU). Por compatibilidad también se aceptan `cuda`, `cuda:N` y `mps`, que
+también se comprueban. El acelerador se prueba con tensores
+reales, una multiplicación y una sincronización; en MPS se ejecuta además un
+Whisper diminuto con pesos aleatorios, sin descargas. Si algo falla, la
+aplicación usa la CPU y deja un aviso en `app.log` con la acción recomendada,
+también cuando hay una GPU NVIDIA y PyTorch se instaló solo para CPU.
+
+**Comprobar y recuperar la GPU.** Con el entorno virtual del proyecto:
+
+```bash
+venv/bin/python -m transcribe.device          # Windows: venv\Scripts\python -m transcribe.device
+venv/bin/python -m transcribe.device --json   # el mismo informe en JSON
+venv/bin/python -m transcribe.device --smoke  # prueba de humo opcional (no se ejecuta en CI)
+```
+
+El informe muestra el dispositivo efectivo, el motivo, los avisos, PyTorch y su
+compilación (CUDA o solo CPU), el driver NVIDIA y la versión CUDA que admite. La
+prueba de humo multiplica matrices en el dispositivo y en CPU, muestra la memoria
+usada en la GPU y ejecuta Whisper diminuto. Termina con código 0 si la GPU se usa
+(o si se eligió `cpu`), con 1 si se acaba en CPU y con 2 si la prueba falla.
+Si la GPU no se usa, actualiza el driver y vuelve a ejecutar `INSTALAR.sh` o
+`INSTALAR.bat`: se reinstalará la versión de PyTorch adecuada. En `install.log`
+verás la línea `CUDA max (driver)` y el resultado de la verificación.
+
 <a id="modelos"></a>
 ## 🧠 Modelos Whisper disponibles
 

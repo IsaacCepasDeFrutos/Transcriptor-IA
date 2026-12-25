@@ -57,6 +57,31 @@ este equipo.
 
 Para desarrollo y otras opciones de compilación consulta [README.md](README.md).
 
+<a id="gpu"></a>
+### ⚡ Usar la GPU
+
+- **Windows y Linux:** tarjetas NVIDIA con el driver actualizado. Las RTX 50
+  necesitan el driver R570 o posterior; se recomienda R595 o posterior.
+- **Mac con Apple Silicon (M1 o posterior):** macOS 15 o posterior.
+- **Resto de equipos:** se usa la CPU. Va más lenta, pero siempre funciona.
+
+El instalador detecta la GPU, instala la versión de PyTorch adecuada y comprueba
+que funciona. La aplicación repite la comprobación al abrirse: si la GPU falla,
+usa la CPU y explica en `app.log` qué hacer.
+
+Si tienes una GPU y la transcripción va lenta:
+
+1. Actualiza el driver de la tarjeta gráfica (NVIDIA) o macOS.
+2. Vuelve a ejecutar `INSTALAR.bat` o `bash INSTALAR.sh`.
+3. Comprueba el resultado desde la carpeta del proyecto con
+   `venv\Scripts\python -m transcribe.device --smoke` en Windows o
+   `venv/bin/python -m transcribe.device --smoke` en Linux/macOS. Si la GPU se
+   usa, el informe termina con «Resultado: la GPU se usa». Si no, indica el
+   motivo y qué hacer.
+
+En Linux/macOS, `bash install.sh --cpu --compile` instala igual que
+`INSTALAR.sh`, pero fuerza el uso de la CPU.
+
 <a id="transcribir"></a>
 ## 🎧 Transcribir
 
