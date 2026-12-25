@@ -486,27 +486,49 @@ def correct_text(text, directory, progress, cancelled) -> CorrectionResult:
         inputs = tokenizer.apply_chat_template(
             messages, tokenize=True, add_generation_prompt=True, return_tensors="pt",
         )
-        with torch.inference_mode():
-            generated = model.generate(
-                inputs, attention_mask=torch.ones_like(inputs), max_new_tokens=512, do_sample=False,
-                pad_token_id=tokenizer.eos_token_id,
-            )[0, inputs.shape[-1]:]
-        if len(generated) >= 512 and generated[-1].item() != tokenizer.eos_token_id:
-            error = (
-                "La corrección quedó truncada; no se guardará el resultado incompleto. "
-                "Prueba a reintentar con otro modelo de corrección."
+        token_count = len(tokenizer.encode(source, add_special_tokens=False))
+        limit = min(512, 2 * token_count + 32)
+        failure = None
+        try:
+            with torch.inference_mode():
+                generated = model.generate(
+                    inputs, attention_mask=torch.ones_like(inputs), max_new_tokens=limit, do_sample=False,
+                    pad_token_id=tokenizer.eos_token_id,
+                )[0, inputs.shape[-1]:]
+        except (MemoryError, OSError, RuntimeError) as exc:
+            if correction_error_message(exc, "small") == str(exc):
+                raise
+            failure = exc
+        if failure is None and len(generated) >= limit and generated[-1].item() != tokenizer.eos_token_id:
+            failure = "truncated"
+        if failure is not None:
+            # Memoria insuficiente: fragmentos más pequeños necesitan menos memoria; reintentamos más veces.
+            max_retries = 2 if failure == "truncated" else 4
+            smaller_chunks = []
+            if retries < max_retries and token_count >= 2:
+                try:
+                    smaller_chunks = split_text(source, tokenizer, max_tokens=token_count // 2)
+                except ValueError:
+                    smaller_chunks = []
+            if len(smaller_chunks) >= 2:
+                chunks[index:index + 1] = [(chunk, retries + 1) for chunk in smaller_chunks]
+                reason = "Corrección truncada" if failure == "truncated" else "Memoria insuficiente"
+                progress(fraction, eta, f"{reason}; reintentando con fragmentos más pequeños.")
+                continue
+            if failure != "truncated":
+                raise failure
+            # El modelo no cierra este fragmento: se conserva el original y se continúa.
+            output.append(text[source_position:source_start])
+            output.append(source)
+            source_position = source_start + len(source)
+            has_rejected_changes = True
+            completed = 1.0 if index + 1 == len(chunks) else source_position / len(text)
+            elapsed = time.monotonic() - started
+            progress(
+                completed, elapsed * (1 - completed) / completed,
+                "Corrigiendo texto (se conservaron pasajes originales por cambios dudosos)",
             )
-            token_count = len(tokenizer.encode(source, add_special_tokens=False))
-            if retries >= 2 or token_count < 2:
-                raise RuntimeError(error)
-            try:
-                smaller_chunks = split_text(source, tokenizer, max_tokens=token_count // 2)
-            except ValueError as exc:
-                raise RuntimeError(error) from exc
-            if len(smaller_chunks) < 2:
-                raise RuntimeError(error)
-            chunks[index:index + 1] = [(chunk, retries + 1) for chunk in smaller_chunks]
-            progress(fraction, eta, "Corrección truncada; reintentando con fragmentos más pequeños.")
+            index += 1
             continue
         corrected = tokenizer.decode(generated, skip_special_tokens=True).strip()
         if not corrected:
