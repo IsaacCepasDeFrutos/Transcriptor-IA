@@ -389,6 +389,10 @@ function Update-PipTools {
         Invoke-WithRetry -OperationName "Actualizacion de pip" -ScriptBlock {
             # torch 2.12.1 requiere setuptools<82; evitar conflictos de dependencias.
             python -m pip install --upgrade pip "setuptools<82" wheel --quiet --no-warn-script-location
+            # Un comando nativo que falla no lanza excepcion: sin esto no habria reintentos.
+            if ($LASTEXITCODE -ne 0) {
+                throw "pip install fallo con codigo $LASTEXITCODE"
+            }
         }
         
         $pipVersion = python -m pip --version

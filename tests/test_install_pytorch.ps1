@@ -218,4 +218,46 @@ try {
     if ($_.Exception.Message -notmatch "torchvision del entorno") { throw }
 }
 
+# Update-PipTools: pip se reintenta de verdad. Un pip que falla no lanza excepcion,
+# asi que sin comprobar $LASTEXITCODE Invoke-WithRetry nunca reintentaba.
+foreach ($name in @("Invoke-WithRetry", "Update-PipTools")) {
+    $definition = $ast.Find({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
+    }, $true)
+    if (-not $definition) { throw "No se encontro la funcion $name." }
+    Invoke-Expression $definition.Extent.Text
+}
+function Start-Sleep { param($Seconds) }
+function python {
+    $joined = $args -join " "
+    $global:LASTEXITCODE = 0
+    if ($joined -eq "-m pip --version") { return "pip 99.0" }
+    $script:PipCalls.Add($joined)
+    if ($script:PipFailures -gt 0) {
+        $script:PipFailures--
+        $global:LASTEXITCODE = 1
+    }
+}
+$pipArgs = "-m pip install --upgrade pip setuptools<82 wheel --quiet --no-warn-script-location"
+
+$script:PipCalls = New-Object System.Collections.Generic.List[string]
+$script:PipFailures = 1
+$script:Logs.Clear()
+Update-PipTools | Out-Null
+Assert-Equal "pip reintentado tras un fallo" ($script:PipCalls -join "|") "$pipArgs|$pipArgs"
+Assert-Logged "reintento de pip" "Intento 1/3 fallo"
+
+$script:PipCalls.Clear()
+$script:PipFailures = 9
+$script:Logs.Clear()
+try {
+    Update-PipTools | Out-Null
+    throw "Update-PipTools no fallo con pip roto."
+} catch {
+    if ($_.Exception.Message -notmatch "pip install fallo con codigo 1") { throw }
+}
+Assert-Equal "pip intentado 3 veces" $script:PipCalls.Count 3
+Assert-Logged "fallo definitivo de pip" "Actualizacion de pip fallo despues de 3 intentos"
+
 Write-Host "Pruebas de PyTorch del instalador (PowerShell) superadas."

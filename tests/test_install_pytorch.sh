@@ -253,4 +253,38 @@ FORCE_CPU=true
 save_configuration
 grep -qx "WHISPER_DEVICE=cpu" "$ENV_FILE" || fail "el .env no respeta --cpu"
 
+# ── update_pip: pip se reintenta de verdad ────────────────────────────────────
+# Un comentario dentro de una continuacion "\" dejaba a retry sin comando (que
+# "tenia exito" al instante) y ejecutaba pip una sola vez, fuera del reintento.
+awk 'prev ~ /\\[[:space:]]*$/ && ($0 ~ /^[[:space:]]*#/ || $0 ~ /^[[:space:]]*$/) {print FILENAME ":" FNR ": " $0; bad=1} {prev=$0} END {exit bad}' \
+    "$ROOT/install.sh" >&2 || fail "install.sh tiene una continuacion '\\' seguida de un comentario o de una linea vacia"
+(
+    for fn in retry update_pip; do
+        source <(sed -n "/^$fn() {\$/,/^}\$/p" "$ROOT/install.sh")
+        declare -F "$fn" >/dev/null || fail "No se encontro $fn en install.sh"
+    done
+    sleep() { :; }
+    python() {
+        if [[ "$*" == "-m pip --version" ]]; then echo "pip 99.0"; return 0; fi
+        echo "$*" >> "$TMP/pip_calls"
+        local pending; pending="$(cat "$TMP/pip_failures")"
+        if (( pending > 0 )); then echo $((pending - 1)) > "$TMP/pip_failures"; return 1; fi
+    }
+    PIP_ARGS='-m pip install --upgrade pip setuptools<82 wheel --quiet'
+
+    : > "$TMP/pip_calls"; echo 1 > "$TMP/pip_failures"; LOGS=""
+    update_pip || fail "update_pip fallo aunque el segundo intento de pip funciono"
+    expect "pip reintentado tras un fallo" "$(cat "$TMP/pip_calls")" "$PIP_ARGS"$'\n'"$PIP_ARGS"
+    [[ "$LOGS" == *"Intento 1/3 fallo (Actualizacion de pip)"* ]] || fail "no se registro el reintento de pip"
+
+    : > "$TMP/pip_calls"; echo 9 > "$TMP/pip_failures"; LOGS=""
+    if update_pip; then fail "update_pip no fallo con pip roto"; fi
+    expect "pip intentado 3 veces" "$(( $(wc -l < "$TMP/pip_calls") ))" "3"
+    [[ "$LOGS" == *"Actualizacion de pip fallo despues de 3 intentos"* ]] || fail "no se registro el fallo definitivo de pip"
+
+    LOGS=""
+    if retry 3 5 "Sin comando"; then fail "retry sin comando no debe tener exito"; fi
+    [[ "$LOGS" == *"retry no recibio ningun comando"* ]] || fail "retry sin comando no explica el error"
+)
+
 echo "Pruebas de PyTorch del instalador superadas."

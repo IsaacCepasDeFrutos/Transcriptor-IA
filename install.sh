@@ -154,6 +154,10 @@ build_frontend() {
 # ─────────────────────────────────────────
 retry() {
     local max="$1"; local delay="${2:-5}"; local name="$3"; shift 3
+    if [[ $# -eq 0 ]]; then
+        log ERROR "$name: retry no recibio ningun comando (revisa la continuacion de linea)"
+        return 2
+    fi
     for ((i=1; i<=max; i++)); do
         if "$@"; then return 0; fi
         if [[ $i -lt $max ]]; then
@@ -267,9 +271,10 @@ setup_venv() {
 update_pip() {
     section "ACTUALIZANDO HERRAMIENTAS PIP"
     log INFO "Actualizando pip, setuptools y wheel..."
+    # torch 2.12.1 requiere setuptools<82; evitar conflictos de dependencias.
+    # No pongas comentarios dentro de la continuacion "\": retry se quedaria sin comando.
     retry 3 5 "Actualizacion de pip" \
-        # torch 2.12.1 requiere setuptools<82; evitar conflictos de dependencias.
-        python -m pip install --upgrade pip "setuptools<82" wheel --quiet
+        python -m pip install --upgrade pip "setuptools<82" wheel --quiet || return 1
     log SUCCESS "$(python -m pip --version)"
 }
 
