@@ -16,9 +16,9 @@ import sys
 
 from transcribe.text_correction import CorrectionResult
 from ui.event_bus import EventType
+from ui.lifecycle import LifecycleManager
 from ui.web import (
     CHUNK_SIZE,
-    ClientLeaseRegistry,
     TranscriptionService,
     _safe_filename,
     _safe_relative_filename,
@@ -81,10 +81,10 @@ class ControlledWorker(FakeWorker):
         self.cancelled.set()
 
 
-class ClientLeaseTests(unittest.TestCase):
+class LifecycleTests(unittest.TestCase):
     def setUp(self):
         self.now = 0.0
-        self.registry = ClientLeaseRegistry(
+        self.registry = LifecycleManager(
             lease_seconds=10,
             shutdown_grace_seconds=5,
             startup_grace_seconds=20,
@@ -131,6 +131,144 @@ class ClientLeaseTests(unittest.TestCase):
         for client_id in ("", "short", "x" * 129, "invalid id"):
             with self.subTest(client_id=client_id), self.assertRaises(ValueError):
                 self.registry.heartbeat(client_id)
+
+    def test_heartbeat_is_not_activity_and_keep_open_resets_idle(self):
+        lifecycle = LifecycleManager(clock=lambda: self.now, lease_seconds=1000)
+        tab = "a" * 32
+        lifecycle.heartbeat(tab)
+        self.now = 899
+        lifecycle.heartbeat(tab)
+        self.assertEqual(lifecycle.state()["phase"], "running")
+        self.now = 900
+        self.assertEqual(lifecycle.state()["remaining_seconds"], 30)
+        self.now += 10
+        lifecycle.heartbeat(tab, keep_open=True)
+        self.assertEqual(lifecycle.state()["phase"], "running")
+        self.now += 900
+        self.assertEqual(lifecycle.state()["phase"], "countdown")
+        self.now += 30
+        self.assertTrue(lifecycle.should_shutdown())
+
+    def test_busy_defers_idle_and_starts_fresh_countdown_after_queue(self):
+        tab = "a" * 32
+        self.registry.heartbeat(tab)
+        self.now = 60
+        self.registry.heartbeat(tab)
+        self.assertEqual(self.registry.state(busy=True, idle_minutes=1)["phase"], "pending")
+        self.now += 90
+        self.registry.heartbeat(tab)
+        self.assertEqual(self.registry.state(idle_minutes=1)["remaining_seconds"], 30)
+        self.now += 5
+        self.assertEqual(self.registry.state(idle_minutes=1)["remaining_seconds"], 25)
+        self.registry.heartbeat(tab, active=True)
+        self.assertEqual(self.registry.state(idle_minutes=1)["phase"], "running")
+        self.now += 60
+        self.registry.heartbeat(tab)
+        self.assertEqual(self.registry.state(idle_minutes=1, idle_enabled=False)["phase"], "running")
+
+    def test_last_pagehide_grace_reload_and_active_work(self):
+        a, b = "a" * 32, "b" * 32
+        self.registry.heartbeat(a)
+        self.registry.heartbeat(b)
+        self.registry.leave(a)
+        self.now = 6
+        self.assertFalse(self.registry.should_shutdown())
+        self.registry.leave(b)
+        self.now += 4
+        self.assertFalse(self.registry.should_shutdown())
+        self.registry.heartbeat(a)
+        self.now += 2
+        self.assertFalse(self.registry.should_shutdown())
+        self.registry.leave(a)
+        self.now += 5
+        self.assertEqual(self.registry.state(busy=True)["phase"], "pending")
+        self.assertTrue(self.registry.should_shutdown())
+
+    def test_lost_pagehide_does_not_double_the_grace_period(self):
+        lifecycle = LifecycleManager(clock=lambda: self.now)
+        lifecycle.heartbeat("a" * 32)
+        self.now = 120
+        self.assertFalse(lifecycle.should_shutdown())
+        self.now = 135
+        self.assertTrue(lifecycle.should_shutdown())
+
+
+class DispatchTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.order = []
+        self.service = TranscriptionService(
+            temp.name, media_validator=lambda _: {"valid": True},
+            worker_factory=self.make_worker,
+        )
+        self.addCleanup(self.service.close)
+
+    def make_worker(self, job, events):
+        self.order.append(job.file_path.name)
+        return FakeWorker(job, events)
+
+    def add(self, name):
+        return self.service.add_stream(name, io.BytesIO(b"audio"), 5)
+
+    def run_batch(self):
+        with self.service._lock:
+            self.service.start_queue()
+            dispatcher = self.service._dispatcher
+        dispatcher.join(3)
+        self.assertFalse(dispatcher.is_alive())
+
+    def test_manual_before_next_transcription_and_automatic_after_batch(self):
+        service = self.service
+        service.settings["auto_correct"] = False
+        manual = self.add("manual.wav")
+        self.run_batch()
+        self.assertEqual(self.order, ["manual.wav"])
+        self.assertEqual(service._jobs[manual]["correction_status"], "idle")
+        service.settings["auto_correct"] = True
+        self.add("one.wav")
+        self.add("two.wav")
+
+        def worker(job, events):
+            if job.file_path.name == "one.wav":
+                service.correct(manual)
+            return self.make_worker(job, events)
+
+        def correction(record):
+            self.order.append("correct:" + record["name"])
+            record["correction_status"] = "done"
+            if record["name"] == "one.wav":
+                self.add("three.wav")
+
+        service.worker_factory = worker
+        with patch.object(service, "_run_correction", side_effect=correction):
+            self.run_batch()
+        self.assertEqual(self.order, [
+            "manual.wav", "one.wav", "correct:manual.wav", "two.wav",
+            "correct:one.wav", "three.wav", "correct:two.wav", "correct:three.wav",
+        ])
+
+    def test_automatic_corrections_share_one_whisper_load_before_queue_drains(self):
+        service = self.service
+        loads = []
+
+        def worker(job, events):
+            def load(name, device):
+                loads.append((name, device))
+                return object()
+            service._models.get_model("small", "cpu", load)
+            return self.make_worker(job, events)
+
+        service.worker_factory = worker
+        self.add("one.wav")
+        self.add("two.wav")
+        with patch("ui.web.model_installed", return_value=True), patch(
+            "ui.web.correct_text", return_value=CorrectionResult("Corrected.")
+        ):
+            self.run_batch()
+        self.assertEqual(loads, [("small", "cpu")])
+        self.assertIsNone(service._models._model)
+        self.assertEqual([job["correction_status"] for job in service.state()["jobs"]], ["done", "done"])
 
 
 class PackagedPathTests(unittest.TestCase):
@@ -391,7 +529,7 @@ class LocalWebTests(unittest.TestCase):
             self.auth({"Content-Length": str(len(body))}),
         )
         self.assertEqual(json.load(response), {"alive": True})
-        self.assertFalse(self.server.client_leases.should_shutdown())
+        self.assertFalse(self.server.lifecycle.should_shutdown())
 
         invalid_body = b'{"client_id":"bad"}'
         with self.assertRaises(HTTPError) as error:
@@ -405,7 +543,7 @@ class LocalWebTests(unittest.TestCase):
         error.exception.close()
 
     def test_server_closes_after_last_client_lease_expires_with_grace(self):
-        registry = ClientLeaseRegistry(
+        registry = LifecycleManager(
             lease_seconds=0.3,
             shutdown_grace_seconds=0.1,
             startup_grace_seconds=1,
@@ -414,7 +552,7 @@ class LocalWebTests(unittest.TestCase):
             self.service,
             open_browser=False,
             web_root=self.web_root,
-            lease_registry=registry,
+            lifecycle=registry,
             monitor_interval=0.01,
         )
         client_origin = url.rstrip("/")
@@ -441,6 +579,22 @@ class LocalWebTests(unittest.TestCase):
             if thread.is_alive():
                 server.shutdown()
             server.server_close()
+
+    def test_pagehide_beacon_requires_origin_and_token_only_for_leave(self):
+        body = json.dumps({"client_id": "a" * 32, "token": self.token}).encode()
+        origin = {"Origin": self.origin}
+        for path, data, headers in (
+            ("/api/lifecycle/leave", body, {}),
+            ("/api/lifecycle/leave", b'{"client_id":"aaaaaaaaaaaaaaaa"}', origin),
+            ("/api/lifecycle/leave", body, {"Origin": "https://example.org"}),
+            ("/api/shutdown", body, origin),
+            ("/api/lifecycle/heartbeat", body, origin),
+        ):
+            with self.subTest(path=path), self.assertRaises(HTTPError) as denied:
+                self.request(path, "POST", data, headers)
+            self.assertEqual(denied.exception.code, 403)
+            denied.exception.close()
+        self.assertTrue(json.load(self.request("/api/lifecycle/leave", "POST", body, origin))["left"])
 
     def test_static_server_rejects_paths_outside_frontend_root(self):
         secret = Path(self.temp.name) / "secret.txt"
@@ -596,7 +750,7 @@ class LocalWebTests(unittest.TestCase):
         error.exception.close()
 
     def test_settings_validate_and_persist(self):
-        settings = dict(self.service.settings, format="SRT", model="base")
+        settings = dict(self.service.settings, format="SRT", model="base", idle_minutes=7, idle_enabled=False)
         response = self.request(
             "/api/settings", "PUT", json.dumps(settings).encode(),
             self.auth({"Content-Type": "application/json"}),
@@ -618,7 +772,113 @@ class LocalWebTests(unittest.TestCase):
         error.exception.close()
         persisted = json.loads((Path(self.temp.name) / "user_config.json").read_text())
         self.assertEqual(persisted["model"], "base")
+        self.assertEqual(persisted["idle_minutes"], 7)
+        self.assertFalse(json.load(self.request("/api/state"))["lifecycle"]["idle_enabled"])
+        for invalid in ({"idle_enabled": 1}, {"idle_minutes": True}, {"idle_minutes": 0}, {"idle_minutes": 1.5}):
+            with self.assertRaises(ValueError):
+                self.service.set_settings(invalid)
 
+    def test_clear_and_delete_preserve_outputs_and_active_work(self):
+        service = self.service
+        service.settings["auto_correct"] = False
+
+        def add(name):
+            return service.add_stream(name, io.BytesIO(b"audio"), 5)
+
+        done = add("done.wav")
+        with service._lock:
+            service.start_queue()
+            dispatcher = service._dispatcher
+        dispatcher.join(2)
+        output = service.output_path(done)
+        service.worker_factory = ControlledWorker
+        active = add("active.wav")
+        pending = add("pending.wav")
+        cancelled = add("cancelled.wav")
+        service.cancel(cancelled)
+        service.start_queue()
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline and service.state()["active_id"] != active:
+            time.sleep(0.01)
+        self.assertEqual(service.state()["active_id"], active)
+        expired = LifecycleManager(startup_grace_seconds=0)
+        self.assertEqual(service.lifecycle_state(expired, check_shutdown=True)["phase"], "pending")
+        self.assertFalse(service._stopping)
+        with self.assertRaises(ValueError):
+            service.request_shutdown(expired, "idle")
+        with self.assertRaises(ValueError):
+            service.remove_job(active)
+        with self.assertRaises(HTTPError) as denied:
+            self.request(f"/api/jobs/{pending}", "DELETE")
+        self.assertEqual(denied.exception.code, 403)
+        denied.exception.close()
+        with self.assertRaises(HTTPError) as busy:
+            self.request(f"/api/jobs/{active}", "DELETE", headers=self.auth())
+        self.assertEqual(busy.exception.code, 400)
+        busy.exception.close()
+        with self.assertRaises(HTTPError) as invalid:
+            self.request("/api/queue/clear", "POST", b'{"scope":"all"}', self.auth())
+        self.assertEqual(invalid.exception.code, 400)
+        invalid.exception.close()
+        self.assertTrue(json.load(self.request(f"/api/jobs/{done}", "DELETE", headers=self.auth()))["removed"])
+        self.assertEqual(service.clear_queue("finished"), 1)
+        staging = service._jobs[pending]["staging"]
+        self.assertTrue(staging.exists())
+        result = self.request("/api/queue/clear", "POST", b'{"scope":"pending"}', self.auth())
+        self.assertEqual(json.load(result), {"removed": 1})
+        self.assertFalse(staging.exists())
+        self.assertEqual(list(service._jobs), [active])
+        self.assertFalse(service._pending)
+        self.assertTrue(service._jobs[active]["path"].exists())
+        self.assertEqual(output.read_text(), "local transcript")
+
+    def test_cleanup_skips_queued_corrections_and_removes_failed_jobs(self):
+        service = self.service
+        job_id = service.add_stream("sample.wav", io.BytesIO(b"audio"), 5)
+        record = service._jobs[job_id]
+        record.update(status="done", correction_status="queued")
+        service._correction_pending.append(job_id)
+        self.assertEqual(service.clear_queue("finished"), 0)
+        with self.assertRaises(ValueError):
+            service.remove_job(job_id)
+        service.cancel_correction(job_id)
+        record.update(status="error")
+        result = self.request("/api/queue/clear", "POST", b'{"scope":"finished"}', self.auth())
+        self.assertEqual(json.load(result), {"removed": 1})
+        self.assertFalse(record["staging"].exists())
+        self.assertFalse(service._correction_pending)
+
+    def test_wait_for_download_and_cancel_pending_shutdown(self):
+        tab = b'{"client_id":"0123456789abcdef","keep_open":true}'
+        self.request("/api/lifecycle/heartbeat", "POST", tab, self.auth()).close()
+        self.service._model_download["status"] = "running"
+        result = self.request("/api/shutdown", "POST", b'{"mode":"wait"}', self.auth())
+        self.assertFalse(json.load(result)["shutting_down"])
+        self.assertEqual(json.load(self.request("/api/state"))["lifecycle"]["phase"], "pending")
+        self.service._model_download["status"] = "done"
+        self.assertEqual(json.load(self.request("/api/state"))["lifecycle"]["phase"], "countdown")
+        self.request("/api/lifecycle/heartbeat", "POST", tab, self.auth()).close()
+        self.assertEqual(json.load(self.request("/api/state"))["lifecycle"]["phase"], "running")
+
+    def test_close_does_not_wait_indefinitely_or_remove_in_use_staging(self):
+        release = threading.Event()
+        entered = threading.Event()
+
+        class SlowWorker(FakeWorker):
+            def run(self):
+                entered.set()
+                release.wait(5)
+
+        self.service.worker_factory = SlowWorker
+        job_id = self.service.add_stream("sample.wav", io.BytesIO(b"audio"), 5)
+        self.service.start_queue()
+        self.assertTrue(entered.wait(2))
+        try:
+            with self.assertLogs("ui.web", level="WARNING"):
+                self.service.close(timeout=0.01)
+            self.assertTrue(self.service._jobs[job_id]["path"].exists())
+        finally:
+            release.set()
 
     def test_large_upload_reads_in_bounded_chunks(self):
         length = CHUNK_SIZE * 2 + 17

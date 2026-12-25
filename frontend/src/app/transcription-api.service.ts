@@ -13,10 +13,15 @@ export interface TranscriptionSettings {
   segment_videos: boolean;
   auto_correct: boolean;
   correction_model: string;
+  idle_enabled: boolean;
+  idle_minutes: number;
 }
+
+export type QueueScope = 'finished' | 'pending';
 
 export interface TranscriptionJob {
   id: string;
+  removal_scope: QueueScope | null;
   name: string;
   status: string;
   progress: number;
@@ -60,6 +65,12 @@ export interface AppState {
   whisper_models: Record<string, { installed: boolean }>;
   correction_models: Record<string, { installed: boolean; removable: boolean; size_gb: number }>;
   model_download: ModelDownload;
+  lifecycle: {
+    phase: 'running' | 'pending' | 'countdown' | 'closing';
+    reason: 'idle' | 'manual' | 'no_clients' | null;
+    busy: boolean;
+    remaining_seconds: number | null;
+  };
 }
 
 export interface UploadResponse {
@@ -120,15 +131,35 @@ export class TranscriptionApiService {
     );
   }
 
-  shutdown(): Observable<{ shutting_down: boolean }> {
-    return this.http.post<{ shutting_down: boolean }>('/api/shutdown', {}, { headers: this.headers });
+  removeJob(id: string): Observable<{ removed: boolean }> {
+    return this.http.delete<{ removed: boolean }>(`/api/jobs/${encodeURIComponent(id)}`, { headers: this.headers });
   }
 
-  heartbeat(clientId: string): Observable<{ alive: boolean }> {
+  clearQueue(scope: QueueScope): Observable<{ removed: number }> {
+    return this.http.post<{ removed: number }>('/api/queue/clear', { scope }, { headers: this.headers });
+  }
+
+  shutdown(mode: 'idle' | 'wait' | 'cancel'): Observable<{ shutting_down: boolean }> {
+    return this.http.post<{ shutting_down: boolean }>('/api/shutdown', { mode }, { headers: this.headers });
+  }
+
+  heartbeat(clientId: string, active: boolean, keepOpen: boolean): Observable<{ alive: boolean }> {
     return this.http.post<{ alive: boolean }>(
       '/api/lifecycle/heartbeat',
-      { client_id: clientId },
+      { client_id: clientId, active, keep_open: keepOpen },
       { headers: this.headers },
     );
+  }
+
+  leave(clientId: string): void {
+    const body = JSON.stringify({ client_id: clientId, token: this.token });
+    if (navigator.sendBeacon('/api/lifecycle/leave', new Blob([body], { type: 'application/json' }))) return;
+    void fetch('/api/lifecycle/leave', {
+      method: 'POST', keepalive: true,
+      headers: { 'Content-Type': 'application/json', 'X-Transcriptor-Token': this.token },
+      body,
+    }).then(response => {
+      if (!response.ok) console.warn('pagehide', response.status);
+    }).catch(error => console.warn('pagehide', error));
   }
 }

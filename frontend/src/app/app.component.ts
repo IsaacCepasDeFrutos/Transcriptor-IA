@@ -1,12 +1,13 @@
 import { HttpErrorResponse, HttpEventType, HttpResponse } from '@angular/common/http';
 import { CommonModule } from '@angular/common';
-import { Component, ElementRef, OnDestroy, OnInit, ViewChild, inject } from '@angular/core';
+import { ChangeDetectorRef, Component, ElementRef, NgZone, OnDestroy, OnInit, ViewChild, inject } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { Subscription, firstValueFrom, interval } from 'rxjs';
+import { Subscription, filter, firstValueFrom, fromEvent, interval, merge, throttleTime } from 'rxjs';
 import { InfoTipComponent } from './info-tip.component';
 import { Translations } from './translations';
 import {
   AppState,
+  QueueScope,
   TranscriptionApiService,
   TranscriptionJob,
   TranscriptionSettings,
@@ -23,11 +24,13 @@ const DEFAULT_SETTINGS: TranscriptionSettings = {
   segment_videos: false,
   auto_correct: true,
   correction_model: 'small',
+  idle_enabled: true,
+  idle_minutes: 15,
 };
 
 const ACTIVE_STATUSES = new Set(['queued', 'running', 'paused', 'cancelling']);
 const CLIENT_HEARTBEAT_MS = 15_000;
-const CLIENT_ID_KEY = 'transcriptor-client-id';
+type Choice = 'back' | 'confirm' | 'wait';
 const THEME_COOKIE = 'transcriptor-ui-theme';
 const MEDIA_EXTENSIONS = new Set([
   'wav', 'mp3', 'm4a', 'aac', 'flac', 'ogg', 'opus', 'wma', 'aiff', 'aif', 'amr', 'ac3',
@@ -71,17 +74,27 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   private readonly api = inject(TranscriptionApiService);
-  private pollSubscription?: Subscription;
-  private heartbeatSubscription?: Subscription;
+  private readonly changes = inject(ChangeDetectorRef);
+  private readonly zone = inject(NgZone);
+  private subscriptions!: Subscription;
+  private channel?: BroadcastChannel;
+  private countdownEnd?: number;
   private refreshing = false;
   private initialized = false;
   private connectionErrorMessage: Text | null = null;
-  private readonly clientId = this.getClientId();
+  private readonly clientId = crypto.randomUUID();
+  @ViewChild('confirmation') private confirmation!: ElementRef<HTMLDialogElement>;
+  private resolveChoice?: (choice: Choice) => void;
+  private previousFocus?: HTMLElement;
+  dialogTitle = '';
+  dialogMessage = '';
+  allowWait = false;
   @ViewChild('filesInput') private filesInput?: ElementRef<HTMLInputElement>;
   @ViewChild('folderInput') private folderInput?: ElementRef<HTMLInputElement>;
 
   state: AppState = {
     jobs: [], settings: DEFAULT_SETTINGS, active_id: null,
+    lifecycle: { phase: 'running', reason: null, busy: false, remaining_seconds: null },
     correction_models: {}, whisper_models: {},
     model_download: {
       status: 'idle', phase: 'idle', model: null, error: null, message: '',
@@ -106,22 +119,73 @@ export class AppComponent implements OnInit, OnDestroy {
   modelRemovalStatus: Record<'whisper' | 'correction', Text | null> = { whisper: null, correction: null };
   modelRemovalError = { whisper: false, correction: false };
   shuttingDown = false;
+  closed = false;
   draggingFiles = false;
   darkMode = false;
   connectionState: 'connecting' | 'connected' | 'disconnected' = 'connecting';
 
   ngOnInit(): void {
+    this.subscriptions = new Subscription();
     this.darkMode = this.readThemeCookie() === 'dark';
     this.applyTheme();
+    if (typeof BroadcastChannel !== 'undefined') {
+      this.channel = new BroadcastChannel('transcriptor-lifecycle');
+      this.channel.onmessage = event => {
+        if (event.data === 'closed') this.showClosed();
+      };
+    }
+    this.sendHeartbeat(true);
     void this.refresh();
-    this.pollSubscription = interval(1000).subscribe(() => void this.refresh());
-    this.sendHeartbeat();
-    this.heartbeatSubscription = interval(CLIENT_HEARTBEAT_MS).subscribe(() => this.sendHeartbeat());
+    this.subscriptions.add(interval(1000).subscribe(() => void this.refresh()));
+    this.subscriptions.add(interval(CLIENT_HEARTBEAT_MS).subscribe(() => this.sendHeartbeat()));
+    this.zone.runOutsideAngular(() => {
+      const events = ['pointerdown', 'pointermove', 'touchstart', 'keydown', 'wheel', 'focus'];
+      this.subscriptions.add(merge(...events.map(name => fromEvent(window, name, { passive: true })))
+        .pipe(filter(event => event.isTrusted), throttleTime(1000))
+        .subscribe(() => this.zone.run(() => this.sendHeartbeat(true))));
+    });
   }
 
   ngOnDestroy(): void {
-    this.pollSubscription?.unsubscribe();
-    this.heartbeatSubscription?.unsubscribe();
+    this.subscriptions.unsubscribe();
+    this.channel?.close();
+  }
+
+  onPageHide(): void {
+    if (!this.shuttingDown) this.api.leave(this.clientId);
+  }
+
+  onPageShow(event: PageTransitionEvent): void {
+    if (event.persisted) this.sendHeartbeat(true);
+  }
+
+  private confirmAction(title: string, message: string, allowWait = false): Promise<Choice> {
+    this.dialogTitle = title;
+    this.dialogMessage = message;
+    this.allowWait = allowWait;
+    this.previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
+    this.changes.detectChanges();
+    this.confirmation.nativeElement.showModal();
+    return new Promise(resolve => this.resolveChoice = resolve);
+  }
+
+  choose(choice: Choice): void {
+    this.confirmation.nativeElement.close();
+    this.previousFocus?.focus();
+    if (choice === 'back' && !this.closed && this.state.lifecycle.phase === 'countdown') this.keepOpen();
+    this.resolveChoice?.(choice);
+    this.resolveChoice = undefined;
+  }
+
+  trapTab(event: KeyboardEvent): void {
+    if (event.key !== 'Tab') return;
+    const buttons = this.confirmation.nativeElement.querySelectorAll('button');
+    const first = buttons[0];
+    const last = buttons[buttons.length - 1];
+    if (document.activeElement === (event.shiftKey ? first : last)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+    }
   }
 
   onThemeChange(event: Event): void {
@@ -260,6 +324,15 @@ export class AppComponent implements OnInit, OnDestroy {
     }
   }
 
+  get invalidIdleTime(): boolean {
+    const minutes = this.settings.idle_minutes;
+    return !Number.isInteger(minutes) || minutes < 1 || minutes > 1440;
+  }
+
+  restoreIdleTime(): void {
+    if (this.invalidIdleTime) this.settings.idle_minutes = this.state.settings.idle_minutes;
+  }
+
   async saveSettings(): Promise<void> {
     if (this.savingSettings) {
       return;
@@ -289,12 +362,43 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   async jobAction(job: TranscriptionJob, action: 'pause' | 'resume' | 'cancel' | 'correct' | 'cancel_correction'): Promise<void> {
+    if (action === 'cancel' || action === 'cancel_correction') {
+      const title = this.t(action === 'cancel' ? 'action.cancel_job' : 'correction.cancel');
+      if (await this.confirmAction(title, this.t('job.confirm_cancel', { name: job.name })) !== 'confirm') return;
+    }
     try {
       if (action === 'correct') {
         await firstValueFrom(this.api.saveSettings({ ...this.settings }));
       }
       await firstValueFrom(this.api.jobAction(job.id, action));
       this.showNotice('');
+      await this.refresh();
+    } catch (error: unknown) {
+      this.setNotice([this.errorMessage(error)], true);
+    }
+  }
+
+  get hasFinishedJobs(): boolean {
+    return this.state.jobs.some(job => job.removal_scope === 'finished');
+  }
+
+  async removeJob(job: TranscriptionJob): Promise<void> {
+    if (await this.confirmAction(this.t('action.remove'), this.t('job.confirm_remove', { name: job.name })) !== 'confirm') return;
+    try {
+      await firstValueFrom(this.api.removeJob(job.id));
+      await this.refresh();
+    } catch (error: unknown) {
+      this.setNotice([this.errorMessage(error)], true);
+    }
+  }
+
+  async clearQueue(scope: QueueScope): Promise<void> {
+    const title = this.t(scope === 'finished' ? 'queue.clear_finished' : 'queue.clear_pending');
+    const message = this.t(scope === 'finished' ? 'queue.confirm_finished' : 'queue.confirm_pending');
+    if (await this.confirmAction(title, message) !== 'confirm') return;
+    try {
+      const result = await firstValueFrom(this.api.clearQueue(scope));
+      this.setNotice([text('queue.removed', { count: result.removed })]);
       await this.refresh();
     } catch (error: unknown) {
       this.setNotice([this.errorMessage(error)], true);
@@ -387,12 +491,12 @@ export class AppComponent implements OnInit, OnDestroy {
     const modelKey = lookup(modelKeys, model);
     const label = kind === 'whisper' ? text('model.whisper_label', { model }) :
       text('model.correction_label', { model: modelKey ? text(modelKey) : raw(model) });
-    if (!window.confirm(
+    if (await this.confirmAction(this.t('model.uninstall'),
       `${this.t('model.confirm_uninstall', { model: this.render(label) })} ` +
       this.t(kind === 'whisper'
         ? 'model.whisper_redownload'
         : 'model.correction_redownload'),
-    )) return;
+    ) !== 'confirm') return;
     this.removingModel = kind;
     this.modelRemovalStatus[kind] = text('model.removing_label', { model: label });
     this.modelRemovalError[kind] = false;
@@ -415,23 +519,32 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   async closeApplication(): Promise<void> {
-    if (this.shuttingDown || !window.confirm(
-      this.t('app.confirm_close'),
-    )) {
-      return;
-    }
-    this.shuttingDown = true;
-    this.showNotice('app.closing');
+    if (this.shuttingDown) return;
+    const busy = this.state.lifecycle.busy || this.uploading || this.correctionDownloadBusy;
+    const choice = await this.confirmAction(this.t('app.close'),
+      this.t(busy ? 'app.confirm_busy' : 'app.confirm_close'), busy);
+    if (choice === 'back') return;
+    this.shuttingDown = choice !== 'wait';
+    if (this.shuttingDown) this.showNotice('app.closing');
     try {
-      await firstValueFrom(this.api.shutdown());
-      this.pollSubscription?.unsubscribe();
-      this.heartbeatSubscription?.unsubscribe();
-      this.connectionState = 'disconnected';
-      this.showNotice('app.closed');
+      const result = await firstValueFrom(this.api.shutdown(choice === 'wait' ? 'wait' : busy ? 'cancel' : 'idle'));
+      if (result.shutting_down) {
+        this.channel?.postMessage('closed');
+        this.showClosed();
+      } else {
+        await this.refresh();
+      }
     } catch (error: unknown) {
       this.shuttingDown = false;
       this.setNotice([this.errorMessage(error)], true);
     }
+  }
+
+  private showClosed(): void {
+    this.closed = this.shuttingDown = true;
+    if (this.confirmation.nativeElement.open) this.choose('back');
+    this.subscriptions.unsubscribe();
+    this.channel?.close();
   }
 
   get activeJob(): TranscriptionJob | undefined {
@@ -446,10 +559,6 @@ export class AppComponent implements OnInit, OnDestroy {
     return this.state.jobs.some((job) => job.status === 'queued');
   }
 
-  isActive(job: TranscriptionJob): boolean {
-    return ACTIVE_STATUSES.has(job.status);
-  }
-
   private async refresh(): Promise<void> {
     if (this.refreshing || this.shuttingDown) {
       return;
@@ -457,6 +566,12 @@ export class AppComponent implements OnInit, OnDestroy {
     this.refreshing = true;
     try {
       this.state = await firstValueFrom(this.api.getState());
+      const lifecycle = this.state.lifecycle;
+      if (lifecycle?.phase === 'closing') {
+        this.showClosed();
+        return;
+      }
+      this.countdownEnd = lifecycle?.phase === 'countdown' ? Date.now() + (lifecycle.remaining_seconds ?? 0) * 1000 : undefined;
       this.connectionState = 'connected';
       if (this.connectionErrorMessage && this.notice[0] === this.connectionErrorMessage) {
         this.showNotice('');
@@ -467,6 +582,10 @@ export class AppComponent implements OnInit, OnDestroy {
         this.initialized = true;
       }
     } catch (error: unknown) {
+      if (this.countdownEnd && Date.now() >= this.countdownEnd && error instanceof HttpErrorResponse && !error.status) {
+        this.showClosed();
+        return;
+      }
       this.connectionState = 'disconnected';
       this.connectionErrorMessage = this.errorMessage(error);
       this.setNotice([this.connectionErrorMessage], true);
@@ -475,21 +594,18 @@ export class AppComponent implements OnInit, OnDestroy {
     }
   }
 
-  private getClientId(): string {
-    const storedId = sessionStorage.getItem(CLIENT_ID_KEY);
-    if (storedId && /^[A-Za-z0-9_-]{16,128}$/.test(storedId)) {
-      return storedId;
-    }
-    const clientId = crypto.randomUUID().replace(/-/g, '');
-    sessionStorage.setItem(CLIENT_ID_KEY, clientId);
-    return clientId;
+  keepOpen(): void {
+    this.sendHeartbeat(true, true);
   }
 
-  private sendHeartbeat(): void {
+  private sendHeartbeat(active = false, keepOpen = false): void {
     if (this.shuttingDown) {
       return;
     }
-    this.api.heartbeat(this.clientId).subscribe({
+    this.api.heartbeat(this.clientId, active, keepOpen).subscribe({
+      next: () => {
+        if (active && this.state.lifecycle.phase !== 'running') void this.refresh();
+      },
       error: (error: unknown) => {
         this.connectionErrorMessage = this.errorMessage(error);
         this.setNotice([this.connectionErrorMessage], true);

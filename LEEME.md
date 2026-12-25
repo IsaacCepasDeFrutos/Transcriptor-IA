@@ -70,8 +70,14 @@ Para desarrollo y otras opciones de compilación consulta [README.md](README.md)
    o cancelarlos; la acción se aplica en el siguiente punto de control, no
    interrumpe una inferencia en curso.
 4. Descarga el resultado desde la fila del trabajo. Pulsa **Cerrar aplicación**
-   para detener el servicio; cerrar la última pestaña también lo detiene cuando
-   expira el control de actividad, normalmente después de unos seis minutos.
+   para detener el servicio, esperando o cancelando el trabajo en curso.
+   Al cerrar la última pestaña tienes unos 2 minutos para volver a abrirla
+   (algo más si el navegador no notifica el cierre).
+   Tras 15 minutos sin interacción aparece una cuenta atrás de 30 segundos:
+   pulsa **Mantener abierta** para evitar el cierre. Puedes cambiar el plazo
+   o desactivar el cierre por inactividad en **Configuración**. El cierre
+   automático espera a que terminen la cola en ejecución y las transferencias.
+   La cola sin iniciar no se guarda al cerrar.
 
 Se admiten, entre otros, MP3, WAV, M4A, AAC, FLAC, OGG, OPUS, WMA, MP4, MOV,
 MKV, AVI y WEBM, siempre que FFmpeg pueda leer una pista de audio válida.

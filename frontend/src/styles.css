@@ -101,6 +101,24 @@ h1 { margin: 0; font-size: 1.8rem; line-height: 1.2; letter-spacing: -.025em; }
 .intro p { margin: 6px 0 0; color: #777980; }
 .engine-label, .queue-label { flex-shrink: 0; padding: 6px 13px; border: 1px solid #e8e8ed; border-radius: 20px; background: #fff; color: #777980; font-size: .78rem; }
 .card { min-width: 0; padding: 18px; border: 1px solid #e5e5ea; border-radius: 16px; background: white; box-shadow: 0 2px 6px #20212605; scroll-margin-top: 16px; }
+.confirmation { width: min(32rem, 94vw); color: inherit; overflow-wrap: anywhere; }
+.confirmation::backdrop { background: rgb(10 18 34 / 55%); }
+.confirmation .actions { justify-content: flex-end; }
+.shutdown-warning {
+  position: sticky;
+  z-index: 21;
+  top: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 8px auto;
+  width: min(44rem, 95%);
+  border-left: 5px solid #dd8900;
+  box-shadow: 0 5px 24px #20212630;
+}
+.closed { display: grid; min-height: 100vh; place-content: center; text-align: center; padding: 2rem; }
 .primary-column { grid-area: primary; display: grid; min-width: 0; gap: 18px; }
 .configuration-card { grid-area: settings; }
 .section-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
